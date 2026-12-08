@@ -12,7 +12,8 @@ public sealed record MetadataEnrichmentResult(int Games, int Matched, int Claims
 
 public sealed class GameMetadataEnricher(ILudariumStore store, GameArtworkStore artworkStore, IGameProviderHub providerHub)
 {
-    private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private static readonly HttpClient Client = OutboundHttp.CreateClient(TimeSpan.FromSeconds(30));
+    private static readonly Uri CatalogUri = new("https://gamesdb.launchbox-app.com/Metadata.zip");
     private static readonly Guid SnapshotId = Guid.Parse("9871a5d1-5c0c-4ad0-8e59-6c94339073cb");
     private const long MaximumArchiveBytes = 128L * 1024 * 1024;
 
@@ -155,6 +156,7 @@ public sealed class GameMetadataEnricher(ILudariumStore store, GameArtworkStore 
         "ps2" => "Sony Playstation 2",
         "psx" => "Sony Playstation",
         "switch" => "Nintendo Switch",
+        "switch2" => "Nintendo Switch 2",
         "wii" => "Nintendo Wii",
         "3ds" => "Nintendo 3DS",
         "nds" => "Nintendo DS",
@@ -172,9 +174,8 @@ public sealed class GameMetadataEnricher(ILudariumStore store, GameArtworkStore 
         var temporary = destination + ".metadata-" + Guid.NewGuid().ToString("N");
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, "https://gamesdb.launchbox-app.com/Metadata.zip");
-            request.Headers.UserAgent.ParseAdd(ReleaseIdentity.UserAgent);
-            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await OutboundHttp.SendAsync(Client, CatalogUri,
+                uri => OutboundHttp.IsHttpsHost(uri, [CatalogUri.Host]), ct);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength > MaximumArchiveBytes) throw new InvalidDataException("Metadata catalog exceeds 128 MiB.");
             await using var input = await response.Content.ReadAsStreamAsync(ct);

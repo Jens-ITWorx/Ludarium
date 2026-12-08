@@ -10,7 +10,11 @@ public static class DependencyInjection
     {
         var database = new NpgsqlConnectionStringBuilder(connectionString)
         {
-            MaxPoolSize = 50,
+            // Each pooled connection is a PostgreSQL process with its own memory. Fifty stayed open at rest
+            // on production after bursts of cover requests; requests beyond 32 wait their turn, and an idle
+            // connection is returned after a minute instead of five (ADR 0094).
+            MaxPoolSize = 32,
+            ConnectionIdleLifetime = 60,
             Timeout = 15,
             CommandTimeout = 120
         };
@@ -22,6 +26,12 @@ public static class DependencyInjection
         services.AddSingleton<IGameDataVaultStore>(provider => provider.GetRequiredService<PostgresStore>());
         services.AddSingleton<IBrowserPlayStore>(provider => provider.GetRequiredService<PostgresStore>());
         services.AddSingleton<IFirmwareStore>(provider => provider.GetRequiredService<PostgresStore>());
+        services.AddSingleton<IEmulatorSettingsStore>(provider => provider.GetRequiredService<PostgresStore>());
+        services.AddSingleton<IGameMergeStore>(provider => provider.GetRequiredService<PostgresStore>());
+        services.AddSingleton<IAdminAuthStore>(provider => provider.GetRequiredService<PostgresStore>());
+        services.AddSingleton<IRomOrganisationStore>(provider => provider.GetRequiredService<PostgresStore>());
+        services.AddSingleton(provider => new RomOrganisationPlanner(provider.GetRequiredService<IRomOrganisationStore>()));
+        services.AddSingleton(provider => new AdminAuthService(provider.GetRequiredService<IAdminAuthStore>(), TimeProvider.System));
         services.AddSingleton<IReadOnlyLibraryFileSystem, ReadOnlyLibraryFileSystem>();
         services.AddSingleton<IScanCoordinator, ScanCoordinator>();
         services.AddSingleton<ICatalogImporter, LogiqxCatalogImporter>();
@@ -37,7 +47,8 @@ public static class DependencyInjection
         services.AddSingleton(new FirmwareVaultFileStore(Environment.GetEnvironmentVariable("LUDARIUM_FIRMWARE_ROOT")
             ?? Path.Combine(AppContext.BaseDirectory, "data", "firmware")));
         services.AddSingleton(new GameCheatCatalog(Path.Combine(AppContext.BaseDirectory, "cache", "cheats")));
-        services.AddSingleton(new SwitchRuntimeProvisioner(Environment.GetEnvironmentVariable("LUDARIUM_SWITCH_KEYS_ROOT")));
+        services.AddSingleton(new SwitchRuntimeProvisioner(Environment.GetEnvironmentVariable("LUDARIUM_SWITCH_KEYS_ROOT"),
+            Environment.GetEnvironmentVariable("LUDARIUM_SWITCH2_KEYS_ROOT")));
         services.AddSingleton<GameArtworkEnricher>();
         services.AddSingleton<IGameMetadataProvider>(new IgdbMetadataProvider(CreateProviderClient(),
             Environment.GetEnvironmentVariable("IGDB_CLIENT_ID"), Environment.GetEnvironmentVariable("IGDB_CLIENT_SECRET")));
@@ -57,14 +68,10 @@ public static class DependencyInjection
             int.TryParse(Environment.GetEnvironmentVariable("BROWSERPLAY_MAX_SESSIONS"), out var maxSessions) ? maxSessions : 2,
             provider.GetRequiredService<IFirmwareStore>(), provider.GetRequiredService<FirmwareVaultFileStore>()));
         services.AddSingleton<GameMetadataEnricher>();
-        services.AddSingleton<IGameDiscoveryService>(new RawgGameDiscoveryService(new HttpClient { Timeout = TimeSpan.FromSeconds(12) }, Environment.GetEnvironmentVariable("RAWG_API_KEY")));
+        services.AddSingleton<IGameDiscoveryService>(new RawgGameDiscoveryService(OutboundHttp.CreateClient(TimeSpan.FromSeconds(12)), Environment.GetEnvironmentVariable("RAWG_API_KEY")));
         return services;
     }
 
-    private static HttpClient CreateProviderClient()
-    {
-        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd(ReleaseIdentity.UserAgent);
-        return client;
-    }
+    // Provider APIs are public internet services: no private-network destinations, no redirects.
+    private static HttpClient CreateProviderClient() => OutboundHttp.CreateClient(TimeSpan.FromSeconds(20));
 }

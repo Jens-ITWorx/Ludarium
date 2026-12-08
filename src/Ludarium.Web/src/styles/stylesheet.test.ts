@@ -47,7 +47,7 @@ describe("stylesheet", () => {
    * A ratchet, not a target. Lower it whenever colours are tokenised; never raise it.
    * The end state is a stylesheet whose colours all come from `:root`, so a theme is defined once.
    */
-  const rawHexBudget = 811;
+  const rawHexBudget = 808;
 
   it("does not add hard-coded colours", () => {
     expect(rawHex().length).toBeLessThanOrEqual(rawHexBudget);
@@ -78,8 +78,11 @@ describe("stylesheet", () => {
 
     // Only colour tokens with their own value need a light one. Motion, radius and font tokens are
     // theme-independent, and an alias already follows whichever theme is active.
+    // The `--dark-*` primitives are the dark theme's raw values, kept so always-dark surfaces can
+    // restore them; the themed token that points at one is what the light theme must override.
     const aliases = new Set([...dark.matchAll(/(--[a-z0-9-]+):\s*var\(/g)].map((match) => match[1]));
-    const colours = names.filter((name) => !/^--(motion|mono|radius)/.test(name) && !aliases.has(name));
+    const themed = new Set([...dark.matchAll(/(--[a-z0-9-]+):\s*var\(--dark-/g)].map((match) => match[1]));
+    const colours = names.filter((name) => !/^--(motion|mono|radius|font|dark-)/.test(name) && (!aliases.has(name) || themed.has(name)));
 
     expect(colours.length).toBeGreaterThan(8);
     // A colour token the light theme forgets keeps its dark value and silently fails contrast.
@@ -99,7 +102,7 @@ describe("stylesheet", () => {
     const backend = backendRetailProfiles();
     const frontend = stylesheetRetailProfiles();
 
-    expect(canonical).toHaveLength(68);
+    expect(canonical).toHaveLength(69);
     expect(new Set(canonical).size).toBe(canonical.length);
     expect([...backend.keys()].sort()).toEqual([...canonical].sort());
     expect(frontend.duplicates).toEqual([]);
@@ -118,12 +121,69 @@ describe("stylesheet", () => {
     expect(css).toContain(".page-library .collection-toolbar");
   });
 
-  it("localizes CSS-generated Library context labels", () => {
-    expect(css).toContain(':root[lang="nl"] .page-library .page-heading:after');
-    expect(css).toContain('content: "CATALOGUS / BEWIJS / SPELEN";');
+  it("keeps text at a readable size", () => {
+    // Labels of 7 to 10 pixels were unreadable on a phone and on a dense desktop screen alike.
+    const sizes = [...css.matchAll(/font-size:\s*([\d.]+)px/g)].map((match) => Number(match[1]));
+    expect(sizes.filter((size) => size < 11)).toEqual([]);
+    // The shorthand sets a size too: "font: 700 9px/1 var(--mono)". The first guard missed it, and
+    // the storage map and the navigation labels stayed at 7 to 10 pixels.
+    const shorthand = [...css.matchAll(/font:\s*[^;{}]*?\b([\d.]+)px\s*\//g)].map((match) => Number(match[1]));
+    expect(shorthand.length).toBeGreaterThan(20);
+    expect(shorthand.filter((size) => size < 11)).toEqual([]);
+    // A relative size below one shrinks whatever it inherits, so none may be used for text.
+    const relative = [...css.matchAll(/font-size:\s*(0?\.\d+)(?:r?em)\b/g)].map((match) => Number(match[1]));
+    expect(relative.filter((size) => size * 16 < 11)).toEqual([]);
+    // <small> is "smaller" by default, which took the map heading's note down to 7.5 pixels.
+    expect(css).toContain(".archive-atlas-map-heading small { font-size: 11px;");
+  });
+
+  it("shows the selection boxes on a touch screen only while games are being selected", () => {
+    const touch = /@media \(hover: none\) \{([^@]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(touch).toContain(".game-select { opacity: 0; pointer-events: none; }");
+    expect(touch).toContain(".game-browser.is-selecting .game-select, .game-tile.is-selected .game-select { opacity: 1; pointer-events: auto; }");
+  });
+
+  it("keeps the Library heading a heading, without a photograph or a decorative label", () => {
+    // ADR 0094: the shelf photograph and its "CATALOG / EVIDENCE / PLAY" label pushed the first cover
+    // halfway down the screen. The label was generated text a screen reader could not skip.
+    expect(css).toContain(".page-library .page-heading:before, .page-library .page-heading:after { content: none; display: none; }");
+    expect(css).not.toContain("living-archive-shelves");
+    expect(css).not.toContain("CATALOGUS / BEWIJS / SPELEN");
   });
 
   it("keeps archive evidence values readable instead of ellipsizing them on mobile", () => {
     expect(css).toContain(".archive-proof-strip b { overflow: visible; white-space: normal; text-overflow: clip;");
+  });
+
+  /**
+   * Always-dark surfaces (the Home hero, the game hero, the account control) used to inherit the
+   * light theme's ink. `.on-dark` restates every themed token with its dark value, so the guard
+   * checks that no token the light theme overrides is left out, and that the dark ink it restores
+   * clears WCAG AA on the dark ground.
+   */
+  it("restores every light-theme token to its dark value on always-dark surfaces", () => {
+    const declarations = (block: string) => new Map([...block.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((match) => [match[1], match[2].trim()]));
+    const root = declarations(/:root\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "");
+    const light = declarations(/:root\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "");
+    const onDark = declarations(/\.on-dark\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "");
+    const missing = [...light.keys()].filter((token) => token !== "shadow" && !onDark.has(token));
+    expect(missing).toEqual([]);
+    for (const value of onDark.values())
+      if (value.startsWith("var(--dark-")) expect(root.has(value.slice(6, -1))).toBe(true);
+
+    const luminance = (value: string) => {
+      const hex = value.length === 4 ? `#${[...value.slice(1)].map((digit) => digit + digit).join("")}` : value;
+      const [r, g, b] = [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16) / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: string, b: string) => {
+      const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+      return (high + 0.05) / (low + 0.05);
+    };
+    for (const ink of ["dark-text", "dark-muted", "dark-accent-2", "dark-good", "dark-warn"])
+      expect(contrast(root.get(ink)!, root.get("dark-surface")!)).toBeGreaterThanOrEqual(4.5);
+    // The light sidebar badge is the danger colour with the surface as its ink.
+    expect(contrast(light.get("danger")!, light.get("surface")!)).toBeGreaterThanOrEqual(4.5);
   });
 });

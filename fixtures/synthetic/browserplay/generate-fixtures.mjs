@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 
@@ -23,11 +23,19 @@ const expected = new Map([
   ["Ludarium PSX Fixture.chd", "58e9754dd2c868d091cbd2401182b5026e436a7b199437fb7dfab039fccb89e7"],
   ["Ludarium Genesis Fixture.md", "b07f1e19de6d517399ee398295e08d4b94f3cad8f5b0470b46ce37bdae0d508e"],
   ["Ludarium Master System Fixture.sms", "0302cdf0f3e67488cf2ad11b655ea73d0c66e60b9e35153e0fe2b626cf358a0e"],
-  ["Ludarium Game Gear Fixture.gg", "f5fb90060122ec533a2200103b4d78c254f6bce72deb04ca11c065cb1d61af17"]
+  ["Ludarium Game Gear Fixture.gg", "f5fb90060122ec533a2200103b4d78c254f6bce72deb04ca11c065cb1d61af17"],
+  ["Ludarium SMC Fixture.smc", "c137ef6053b0afd39e8ac2e349ff16ad7fd99c152faed989ebd66aab96a0719e"],
+  ["Ludarium PSX CUE Fixture.cue", "9fe66871d62f4c54b0203aaeda9e5ab15dee0a2c955649afe9ea8366d24ef148"],
+  ["Ludarium PSX CUE Fixture (Track 1).bin", "f7a43fc22d061c54844788f8d711952742f3dc960e99f28ce87dd90f4654bee3"],
+  ["Ludarium PSX Tracks Fixture/Tracks.cue", "edd42d658c116317f6726dfe009717b8ba88a4d65abb72af47590a815eb4fe68"],
+  ["Ludarium PSX Tracks Fixture/A (Track 01).bin", "f7a43fc22d061c54844788f8d711952742f3dc960e99f28ce87dd90f4654bee3"],
+  ...Array.from({ length: 39 }, (_, index) =>
+    [`Ludarium PSX Tracks Fixture/A (Track ${String(index + 2).padStart(2, "0")}).bin`, "19f0212a2c85ff556ebeb0e7ec8d5ac64299145a606f207ac650c4aab24bf73c"])
 ]);
 const write = (name, bytes) => {
   const digest = createHash("sha256").update(bytes).digest("hex");
   if (digest !== expected.get(name)) throw new Error(`${name} checksum changed: ${digest}`);
+  mkdirSync(dirname(join(output, name)), { recursive: true });
   writeFileSync(join(output, name), bytes, { mode: 0o444 });
 };
 const ascii = (buffer, offset, value, length) => buffer.write(value.slice(0, length), offset, "ascii");
@@ -44,6 +52,7 @@ const crc16 = bytes => {
 
 const pspFixture = gunzipSync(readFileSync(join(import.meta.dirname, "psp", "ludarium-psp-fixture.pbp.gz")));
 const psxFixture = gunzipSync(readFileSync(join(import.meta.dirname, "psx", "ludarium-psx-fixture.chd.gz")));
+const psxTrackFixture = gunzipSync(readFileSync(join(import.meta.dirname, "psx", "ludarium-psx-fixture-track1.bin.gz")));
 
 function gameBoy(color) {
   const rom = Buffer.alloc(32 * 1024, 0);
@@ -168,3 +177,16 @@ write("Ludarium Master System Fixture.sms", segaEightBit(false));
 write("Ludarium Game Gear Fixture.gg", segaEightBit(true));
 write("Ludarium PSP Fixture.pbp", pspFixture);
 write("Ludarium PSX Fixture.chd", psxFixture);
+// The same LoROM program behind the 512-byte copier header that distinguishes most .smc dumps.
+const smcHeader = Buffer.alloc(512, 0);
+smcHeader[0] = 4; // Size in 8 KiB pages, as a copier records it.
+write("Ludarium SMC Fixture.smc", Buffer.concat([smcHeader, snes()]));
+write("Ludarium PSX CUE Fixture.cue", Buffer.from('FILE "Ludarium PSX CUE Fixture (Track 1).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n', "ascii"));
+write("Ludarium PSX CUE Fixture (Track 1).bin", psxTrackFixture);
+// More files than the 32 an earlier limit allowed, and named so a scan links a track rather than the sheet.
+const trackNumbers = Array.from({ length: 40 }, (_, index) => String(index + 1).padStart(2, "0"));
+write("Ludarium PSX Tracks Fixture/Tracks.cue", Buffer.from(trackNumbers.map(number =>
+  `FILE "A (Track ${number}).bin" BINARY\n  TRACK ${number} ${number === "01" ? "MODE2/2352" : "AUDIO"}\n    INDEX 01 00:00:00\n`).join(""), "ascii"));
+write("Ludarium PSX Tracks Fixture/A (Track 01).bin", psxTrackFixture);
+for (const number of trackNumbers.slice(1))
+  write(`Ludarium PSX Tracks Fixture/A (Track ${number}).bin`, Buffer.alloc(352800, 0));

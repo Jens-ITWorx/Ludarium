@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { api, clearToken, storeToken } from "../api/client";
+import { useEffect, useState } from "react";
+import { api, clearToken, signInMethods, signInWithPassword, signOut, storeToken } from "../api/client";
 import type { Status } from "../api/types";
 import type { LocaleController } from "../i18n/locale";
+import { BrandMark } from "../components/BrandMark";
 export function Login({
   locale,
   onAuthenticated,
@@ -15,15 +16,32 @@ export function Login({
   const [busy, setBusy] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [remember, setRemember] = useState(false);
+  // The token is asked for until the server says a password exists: a fresh install has none.
+  const [passwordAvailable, setPasswordAvailable] = useState(false);
+  const [mode, setMode] = useState<"token" | "password">("token");
+  useEffect(() => {
+    const controller = new AbortController();
+    void signInMethods(controller.signal).then((methods) => {
+      if (controller.signal.aborted || !methods.password) return;
+      setPasswordAvailable(true);
+      setMode("password");
+    });
+    return () => controller.abort();
+  }, []);
+  const usePassword = mode === "password";
+  const switchMode = (next: "token" | "password") => { setMode(next); setToken(""); setError(""); setShowToken(false); };
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
-    storeToken(token.trim(), remember);
     try {
-      onAuthenticated(token.trim(), await api<Status>("/system/status"));
+      if (usePassword) await signInWithPassword(token, remember);
+      else storeToken(token.trim(), remember);
+      onAuthenticated(usePassword ? "" : token.trim(), await api<Status>("/system/status"));
     } catch (reason) {
-      clearToken();
+      // A password sign-in that got its session but could not open the library must not leave that session behind.
+      if (usePassword) signOut();
+      else clearToken();
       setError(reason instanceof Error ? reason.message : t("Sign-in failed"));
     } finally {
       setBusy(false);
@@ -31,12 +49,12 @@ export function Login({
   }
   return (
     <main className="login-shell">
-      <div className="language-toggle login-language-toggle" role="group" aria-label="Language / Taal">
+      <div className="language-toggle login-language-toggle" role="group" aria-label="Language">
         <button className={language === "en" ? "active" : ""} aria-pressed={language === "en"} onClick={() => setLanguage("en")}>EN</button>
         <button className={language === "nl" ? "active" : ""} aria-pressed={language === "nl"} onClick={() => setLanguage("nl")}>NL</button>
       </div>
       <section className="login-story" aria-labelledby="login-story-title">
-        <div className="login-logo login-logo-large"><span>L</span><b>Ludarium</b></div>
+        <div className="login-logo login-logo-large"><BrandMark size={44} /><b>Ludarium</b></div>
         <p className="login-eyebrow">{t("Your private game library")}</p>
         <h1 id="login-story-title">{t("Every console. One calm place to play.")}</h1>
         <p className="login-intro">
@@ -64,14 +82,14 @@ export function Login({
       <section className="login-card">
         <p className="login-card-kicker">{t("Welcome back")}</p>
         <h2>{t("Open your library")}</h2>
-        <p>{t("Use the administrator token configured on your Ludarium server.")}</p>
+        <p>{t(usePassword ? "Use the password you set for this Ludarium server." : "Use the administrator token configured on your Ludarium server.")}</p>
         <form onSubmit={submit}>
           <label htmlFor="administrator-token">
-            <span>{t("Administrator token")}</span>
+            <span>{t(usePassword ? "Password" : "Administrator token")}</span>
             <span className="login-token-field">
               <input
                 id="administrator-token"
-                aria-label={t("Administrator token")}
+                aria-label={t(usePassword ? "Password" : "Administrator token")}
                 type={showToken ? "text" : "password"}
                 autoComplete="current-password"
                 required
@@ -82,7 +100,7 @@ export function Login({
               <button
                 type="button"
                 className="login-token-toggle"
-                aria-label={t(showToken ? "Hide token" : "Show token")}
+                aria-label={t(usePassword ? (showToken ? "Hide password" : "Show password") : showToken ? "Hide token" : "Show token")}
                 aria-pressed={showToken}
                 onClick={() => setShowToken((visible) => !visible)}
               >
@@ -105,6 +123,11 @@ export function Login({
           <button type="submit" className="primary login-submit" disabled={busy || !token.trim()}>
             {busy ? t("Checking…") : t("Open Ludarium")}
           </button>
+          {passwordAvailable && (
+            <button type="button" className="login-mode-switch" onClick={() => switchMode(usePassword ? "token" : "password")}>
+              {t(usePassword ? "Sign in with the administrator token" : "Sign in with your password")}
+            </button>
+          )}
         </form>
         <div className="login-trust-note">
           <span aria-hidden="true">✓</span>

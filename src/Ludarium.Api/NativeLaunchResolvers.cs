@@ -29,52 +29,63 @@ public interface INativeLaunchResolver
         CancellationToken ct);
 }
 
-public sealed class SwitchLaunchResolver(
+/// <summary>Starts a Switch-family game: Switch in Eden, Switch 2 in Eglantine (ADR 0099).</summary>
+public abstract class SwitchFamilyLaunchResolver(
+    SwitchFamily family,
     ILudariumStore store,
     IBrowserPlayStore browserPlayStore,
     IFirmwareStore firmware,
     SwitchRuntimeProvisioner provisioner) : INativeLaunchResolver
 {
-    public string Key => NativeRemotePlayerRegistry.Switch.Key;
+    public string Key => family.Player.Key;
 
-    /// <summary>The Switch runtime also needs operator-supplied keys before it is usable at all.</summary>
-    public bool RuntimeProvisioned => provisioner.Configured;
+    /// <summary>The runtime also needs operator-supplied keys before it is usable at all.</summary>
+    public bool RuntimeProvisioned => provisioner.ConfiguredFor(family.Platform);
 
     public async Task<NativeRemotePlayCapability> EvaluateAsync(Guid gameId, bool runtimeReady,
         bool automaticRestore, DateTimeOffset checkedAt, CancellationToken ct)
     {
-        var isSwitchGame = await IsSwitchGameAsync(gameId, ct);
-        var candidates = isSwitchGame ? await browserPlayStore.ListSwitchLaunchCandidatesAsync(gameId, ct) : [];
+        var isFamilyGame = await IsFamilyGameAsync(gameId, ct);
+        var candidates = isFamilyGame ? await browserPlayStore.ListSwitchLaunchCandidatesAsync(gameId, family.Platform, ct) : [];
         var keysReady = await ProductionKeysReadyAsync(ct);
-        return SwitchLaunchPolicy.EvaluateCapability(gameId, isSwitchGame,
-            runtimeReady && provisioner.Configured, keysReady, candidates, checkedAt, automaticRestore);
+        return SwitchLaunchPolicy.EvaluateCapability(gameId, isFamilyGame,
+            runtimeReady && RuntimeProvisioned, keysReady, candidates, checkedAt, automaticRestore, family);
     }
 
     public async Task<NativeLaunchResolution> ResolveAsync(Guid gameId,
         NativeRemotePlayerControlClient control, CancellationToken ct)
     {
-        if (!await IsSwitchGameAsync(gameId, ct))
+        if (!await IsFamilyGameAsync(gameId, ct))
             return new(null, null, "Unsupported platform",
-                "Only a Nintendo Switch game can start an Eden session.", StatusCodes.Status400BadRequest);
+                $"Only a {family.Console} game can start an {family.Player.Emulator} session.", StatusCodes.Status400BadRequest);
         if (!await ProductionKeysReadyAsync(ct))
-            return new(null, "switch", "Switch production keys required",
-                "Upload and select your own prod.keys in Settings.", StatusCodes.Status409Conflict);
+            return new(null, family.Platform, $"{family.Console} production keys required",
+                family == SwitchFamily.Switch ? "Upload and select your own prod.keys in Settings."
+                    : $"Upload and select your own {family.Console} prod.keys in Settings.", StatusCodes.Status409Conflict);
         var baseGame = SwitchLaunchPolicy.SelectBaseGame(
-            await browserPlayStore.ListSwitchLaunchCandidatesAsync(gameId, ct));
+            await browserPlayStore.ListSwitchLaunchCandidatesAsync(gameId, family.Platform, ct), family);
         if (baseGame is null)
-            return new(null, "switch", "Exact Switch base game is ambiguous",
-                "Ludarium could not identify one unique read-only base XCI/NSP. Review the game's linked Switch files.",
+            return new(null, family.Platform, $"Exact {family.Console} base game is ambiguous",
+                $"Ludarium could not identify one unique read-only base XCI/NSP. Review the game's linked {family.Console} files.",
                 StatusCodes.Status409Conflict);
-        return new(SwitchLaunchPolicy.ToRuntimePath(baseGame.RelativePath, control.CatalogPrefix("switch")), "switch");
+        return new(SwitchLaunchPolicy.ToRuntimePath(baseGame.RelativePath, control.CatalogPrefix(family.Platform), family), family.Platform);
     }
 
-    private async Task<bool> IsSwitchGameAsync(Guid gameId, CancellationToken ct) =>
+    private async Task<bool> IsFamilyGameAsync(Guid gameId, CancellationToken ct) =>
         (await store.ListReleasesAsync(gameId, ct))
-        .Any(release => string.Equals(release.Platform, "switch", StringComparison.OrdinalIgnoreCase));
+        .Any(release => string.Equals(release.Platform, family.Platform, StringComparison.OrdinalIgnoreCase));
 
     private async Task<bool> ProductionKeysReadyAsync(CancellationToken ct) =>
-        await firmware.GetSelectedFirmwareAssetAsync("switch", "prod-keys", ct) is not null;
+        await firmware.GetSelectedFirmwareAssetAsync(family.Platform, "prod-keys", ct) is not null;
 }
+
+public sealed class SwitchLaunchResolver(ILudariumStore store, IBrowserPlayStore browserPlayStore,
+    IFirmwareStore firmware, SwitchRuntimeProvisioner provisioner)
+    : SwitchFamilyLaunchResolver(SwitchFamily.Switch, store, browserPlayStore, firmware, provisioner);
+
+public sealed class Switch2LaunchResolver(ILudariumStore store, IBrowserPlayStore browserPlayStore,
+    IFirmwareStore firmware, SwitchRuntimeProvisioner provisioner)
+    : SwitchFamilyLaunchResolver(SwitchFamily.Switch2, store, browserPlayStore, firmware, provisioner);
 
 public sealed class DolphinLaunchResolver(ILudariumStore store, IBrowserPlayStore browserPlayStore)
     : INativeLaunchResolver

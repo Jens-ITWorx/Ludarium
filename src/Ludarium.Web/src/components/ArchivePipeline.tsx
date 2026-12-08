@@ -24,7 +24,7 @@ export function ArchivePipeline({
     <div className={`archive-pipeline ${state} ${compact ? "compact" : ""}`} role="img" aria-label={label}>
       <span className="pipeline-track" aria-hidden="true"><i style={{ width: `${reached / (stages.length - 1) * 100}%` }} /></span>
       {stages.map(([id, title, detail], index) => (
-        <span className={`pipeline-stage ${index < reached ? "passed" : index === reached ? "current" : ""}`} key={id}>
+        <span className={`pipeline-stage ${index < reached ? "passed" : index === reached ? "current" : ""} ${index === 0 || index === stages.length - 1 ? "edge" : ""}`} key={id}>
           <i aria-hidden="true"><b>{index === 0 ? "RO" : index + 1}</b></i>
           <span><strong>{title}</strong>{!compact && <small>{detail}</small>}</span>
         </span>

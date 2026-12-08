@@ -73,6 +73,14 @@ public sealed class DiscSetArchiveTests : IDisposable
     }
 
     [Fact]
+    public void ADiscMayHoldEveryTrackACompactDiscAllows()
+    {
+        var lines = string.Join('\n', Enumerable.Range(1, 99).Select(index => $"FILE \"track{index:D2}.bin\" BINARY"));
+
+        Assert.Equal(99, DiscSetArchive.ParseTrackFiles(lines).Count);
+    }
+
+    [Fact]
     public void ASheetNamingMoreFilesThanOneDiscCanHoldIsRejected()
     {
         var lines = string.Join('\n', Enumerable.Range(0, DiscSetArchive.MaximumTrackFiles + 2)

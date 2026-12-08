@@ -1,6 +1,8 @@
+import { BrandMark } from "./BrandMark";
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "./Icon";
+import { inertOutside, isTopLayer, trapTab } from "./modal";
 let overlayCounter = 0;
 
 export function Overlay({
@@ -10,6 +12,7 @@ export function Overlay({
   kind = "drawer",
   returnFocus,
   localizeTitle = true,
+  onFocusLost,
 }: {
   title: string;
   onClose: () => void;
@@ -17,61 +20,37 @@ export function Overlay({
   kind?: "drawer" | "dialog";
   returnFocus?: HTMLElement | null;
   localizeTitle?: boolean;
+  /** Called on close when `returnFocus` is gone, so the caller can choose where focus lands. */
+  onFocusLost?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const returnFocusRef = useRef(returnFocus);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  const onFocusLostRef = useRef(onFocusLost);
   useEffect(() => { returnFocusRef.current = returnFocus; }, [returnFocus]);
+  useEffect(() => { onFocusLostRef.current = onFocusLost; }, [onFocusLost]);
   // A fixed id would repeat if two overlays were ever open, leaving both titles ambiguous.
   const titleId = useRef(`overlay-title-${++overlayCounter}`);
   useEffect(() => {
     const previous = document.body.style.overflow;
-    const hiddenSiblings: Array<{ element: HTMLElement; inert: boolean; ariaHidden: string | null }> = [];
-    let branch: HTMLElement | null = ref.current;
-    while (branch?.parentElement) {
-      const parent: HTMLElement = branch.parentElement;
-      for (const sibling of parent.children) {
-        if (!(sibling instanceof HTMLElement) || sibling === branch) continue;
-        hiddenSiblings.push({ element: sibling, inert: sibling.inert, ariaHidden: sibling.getAttribute("aria-hidden") });
-        sibling.inert = true;
-        sibling.setAttribute("aria-hidden", "true");
-      }
-      branch = parent;
-      if (parent === document.body) break;
-    }
+    const restore = ref.current ? inertOutside(ref.current) : () => undefined;
     document.body.style.overflow = "hidden";
     ref.current?.focus();
     const key = (e: KeyboardEvent) => {
+      // A confirmation or a nested dialog on top owns the keyboard until it closes.
+      if (!isTopLayer(ref.current)) return;
       if (e.key === "Escape") onCloseRef.current();
-      if (e.key === "Tab" && ref.current) {
-        const focusable = [
-          ...ref.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),summary,[tabindex="0"]',
-          ),
-        ];
-        if (!focusable.length) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
+      else trapTab(e, ref.current);
     };
     addEventListener("keydown", key);
     return () => {
       document.body.style.overflow = previous;
       removeEventListener("keydown", key);
-      for (const { element, inert, ariaHidden } of hiddenSiblings.reverse()) {
-        element.inert = inert;
-        if (ariaHidden === null) element.removeAttribute("aria-hidden");
-        else element.setAttribute("aria-hidden", ariaHidden);
-      }
-      returnFocusRef.current?.focus();
+      restore();
+      const target = returnFocusRef.current;
+      if (target?.isConnected) target.focus();
+      else onFocusLostRef.current?.();
     };
   }, []);
   return (
@@ -113,7 +92,7 @@ export function Empty({
   return (
     <div className={`empty empty-${visual}`}>
       <div className="empty-visual" aria-hidden="true">
-        {visual === "library" ? <><i /><i /><i /><b>+</b></> : visual === "attention" ? <><i /><b>?</b><i /></> : visual === "activity" ? <><i /><i /><i /><i /></> : <b>L</b>}
+        {visual === "library" ? <><i /><i /><i /><b>+</b></> : visual === "attention" ? <><i /><b>?</b><i /></> : visual === "activity" ? <><i /><i /><i /><i /></> : <BrandMark size={44} />}
       </div>
       <h3>{title}</h3>
       <p>{text}</p>
@@ -145,4 +124,36 @@ export function LoadFailure({
       action={<button className="primary" onClick={onRetry}>Try again</button>}
     />
   );
+}
+
+/**
+ * A layout-shaped placeholder. A lone spinner told nobody what was coming and let the page jump
+ * when it arrived; the skeleton holds the shape of the content it stands in for.
+ */
+export function Skeleton({
+  variant,
+  count = 6,
+  label = "Loading…",
+}: {
+  variant: "covers" | "cards" | "rows";
+  count?: number;
+  label?: string;
+}) {
+  return (
+    <div className={`skeleton skeleton-${variant}`} role="status" aria-busy="true">
+      <span className="visually-hidden">{label}</span>
+      {Array.from({ length: count }, (_, index) => (
+        <span className="skeleton-item" aria-hidden="true" key={index}><i /><i /><i /></span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A polite live region that stays mounted and only changes what it contains. A region that mounts
+ * together with its message is often not announced at all, because assistive technology only
+ * reports changes to a region it already knows about. While empty it takes no space.
+ */
+export function LiveRegion({ message, className = "", children }: { message?: string; className?: string; children?: ReactNode }) {
+  return <div className={`live-region ${className}`.trim()} role="status" aria-live="polite" aria-atomic="true">{children ?? message ?? ""}</div>;
 }

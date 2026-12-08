@@ -5,6 +5,18 @@ namespace Ludarium.UnitTests;
 
 public sealed class ArtworkQualityTests
 {
+    [Fact]
+    public void AnUnfilteredSurfaceUsesTheSelectedCoverPlatform()
+    {
+        var cover = new GameArtwork(Guid.NewGuid(), Guid.NewGuid(), ArtworkRole.BoxFront,
+            ArtworkVerificationStatus.AutomaticallyVerified, "Libretro", "Libretro", null,
+            "provider-title-platform-box-front", Confidence.High, 700, 500, 1.4m, 1234,
+            new string('f', 64), 90m, DateTimeOffset.UtcNow, Platform: "n64");
+        Assert.True(ArtworkQuality.MatchesRetailProfile(cover, null));
+        Assert.True(ArtworkQuality.MatchesRetailProfile(cover, "n64"));
+        Assert.False(ArtworkQuality.MatchesRetailProfile(cover, "switch2"));
+    }
+
     [Theory]
     [InlineData(1526, 1370)]
     [InlineData(2100, 1536)]

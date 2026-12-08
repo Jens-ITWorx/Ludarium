@@ -7,11 +7,13 @@ const gameId = process.env.BROWSERPLAY_GAME_ID;
 const expectedPlatform = process.env.BROWSERPLAY_PLATFORM;
 const expectedCore = process.env.BROWSERPLAY_CORE;
 const expectedBytes = Number(process.env.BROWSERPLAY_BYTES);
+// A disc set is streamed as an archive built while it is read: it has no length and no ranges.
+const streamed = expectedBytes === 0;
 const expectedMagic = (process.env.BROWSERPLAY_MAGIC ?? "").split(",").filter(Boolean).map(value => Number.parseInt(value, 16));
 const evidencePath = process.env.BROWSERPLAY_EVIDENCE_PATH;
 const restoreEvidencePath = process.env.BROWSERPLAY_RESTORE_EVIDENCE_PATH;
 const startTimeout = Number(process.env.BROWSERPLAY_START_TIMEOUT ?? 90_000);
-assert.ok(baseUrl && token && gameId && expectedPlatform && expectedCore && expectedBytes > 0,
+assert.ok(baseUrl && token && gameId && expectedPlatform && expectedCore && (streamed || expectedBytes > 0),
   "core gate environment is incomplete");
 
 const apiHeaders = { Authorization: `Bearer ${token}` };
@@ -33,9 +35,13 @@ const capabilityToken = new URLSearchParams(launch.hash.slice(1)).get("token");
 const contentUrl = `${baseUrl}/api/v1/play-sessions/${session.id}/content`;
 assert.equal((await fetch(contentUrl)).status, 404);
 const range = await fetch(`${contentUrl}?token=${capabilityToken}`, { headers: { Range: "bytes=0-15" } });
-assert.equal(range.status, 206);
-assert.equal(range.headers.get("content-range"), `bytes 0-15/${expectedBytes}`);
-assert.deepEqual([...new Uint8Array(await range.arrayBuffer())].slice(0, expectedMagic.length), expectedMagic);
+assert.equal(range.status, streamed ? 200 : 206);
+if (!streamed) assert.equal(range.headers.get("content-range"), `bytes 0-15/${expectedBytes}`);
+// A streamed disc set can be larger than this process may hold, so only its first bytes are read.
+const reader = range.body.getReader();
+const { value: firstBytes } = await reader.read();
+await reader.cancel();
+assert.deepEqual([...firstBytes].slice(0, expectedMagic.length), expectedMagic);
 
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -55,19 +61,43 @@ page.on("request", request => {
   if ((url.protocol === "http:" || url.protocol === "https:") && url.origin !== expectedOrigin)
     externalRequests.push(`${request.method()} ${request.url()}`);
 });
+const expectedOptions = process.env.BROWSERPLAY_EXPECT_OPTIONS ? JSON.parse(process.env.BROWSERPLAY_EXPECT_OPTIONS) : null;
+const checkExpectedOptions = async () => {
+  if (!expectedOptions) return;
+  const actual = await page.evaluate(keys => Object.fromEntries(keys.map(key =>
+    [key, key === "rewindEnabled" ? (window.EJS_emulator.rewindEnabled ? "enabled" : "disabled") : window.EJS_emulator.getSettingValue(key)])), Object.keys(expectedOptions));
+  assert.deepEqual(actual, expectedOptions);
+  console.log(`Emulator settings applied ${JSON.stringify(actual)}.`);
+};
 try {
   await page.goto(launch.href, { waitUntil: "domcontentloaded" });
   await page.locator("#status").waitFor({ state: "detached", timeout: startTimeout });
   await page.locator("#game canvas").waitFor({ state: "visible", timeout: 60_000 });
   await page.waitForFunction(() => typeof window.EJS_emulator?.gameManager?.getState === "function", null, { timeout: 60_000 });
+  await checkExpectedOptions();
+  // A choice this browser made in the player's own menu is stored, and must not outlive the next start.
+  if (expectedOptions) await page.evaluate(() => window.EJS_emulator.menuOptionChanged("ff-ratio", "8.0"));
   await page.waitForTimeout(2_000);
   const stateUpload = page.waitForResponse(response => response.request().method() === "PUT" &&
     response.url().includes(`/play-sessions/${session.id}/data/SaveState`), { timeout: 60_000 });
-  const stateBytes = await page.evaluate(() => {
-    const state = window.EJS_emulator.gameManager.getState();
-    if (!(state instanceof Uint8Array) || state.byteLength === 0) throw new Error("core returned no savestate bytes");
-    window.EJS_onSaveState({ state });
-    return state.byteLength;
+  // A failure before the upload must surface as itself, not as this wait outliving the browser.
+  stateUpload.catch(() => undefined);
+  // A core reports no savestate until its title has finished booting; a disc takes longer than a cartridge.
+  const stateBytes = await page.evaluate(async () => {
+    const deadline = Date.now() + 45_000;
+    for (;;) {
+      try {
+        const state = window.EJS_emulator.gameManager.getState();
+        if (state instanceof Uint8Array && state.byteLength > 0) {
+          window.EJS_onSaveState({ state });
+          return state.byteLength;
+        }
+      } catch (error) {
+        if (Date.now() > deadline) throw error;
+      }
+      if (Date.now() > deadline) throw new Error("core returned no savestate bytes");
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+    }
   });
   assert.ok(stateBytes > 0);
   assert.equal((await stateUpload).status(), 200);
@@ -85,6 +115,7 @@ try {
     await page.locator("#game canvas").waitFor({ state: "visible", timeout: 60_000 });
     await page.waitForFunction(() => document.body.dataset.restoreComplete === "true" &&
       document.body.dataset.restoredState === "true", null, { timeout: 60_000 });
+    await checkExpectedOptions();
     if (restoreEvidencePath) await page.screenshot({ path: restoreEvidencePath, fullPage: true });
   } finally {
     await cancelSession(restoredSession);

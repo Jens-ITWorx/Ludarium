@@ -1,22 +1,37 @@
 # Ludarium
 
-<p align="center"><strong>Your game archive, searchable and accountable.</strong></p>
-<p align="center"><a href="#explore-the-interface">Interface</a> · <a href="#what-you-can-do">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a></p>
+**Turn your own game files into a library you can search, organise and verify.**
 
-**A local-first, self-hosted catalog for game archives.** Ludarium turns read-only folders of ROMs,
-disc images and archived Windows installers into a searchable library with provenance, integrity
-evidence and an explicit review queue. It is built for Unraid, but the supplied Compose deployment
-also works on a regular Docker host.
+Ludarium is a local-first catalog for ROMs, disc images and archived Windows
+installers. It reads your source folders, connects related files and shows
+the evidence behind each match. Run it on Unraid or another Docker host.
 
-![Ludarium home screen with an empty, privacy-safe example archive](docs/screenshots/living-archive-audit/audit-home-desktop.png)
+[Interface](#explore-the-interface) · [Features](#what-you-can-do) · [Quick start](#quick-start) · [Architecture](#architecture)
+
+![Ludarium home showing recently added titles, platform groups, and archive review priorities](docs/screenshots/living-archive-audit/audit-home-desktop.png)
 
 ## Explore the interface
 
-These captures show a deliberately empty, privacy-safe example archive. Your own files and metadata appear only after you add read-only library mounts and scan them.
+These screenshots were captured from **Ludarium 0.4.47-rc.1** using a fictional archive. The demo uses placeholder artwork and synthetic scan results.
 
-| Searchable library | Review queue |
-| --- | --- |
-| ![Ludarium library without imported private files](docs/screenshots/living-archive-audit/audit-library-desktop.png) | ![Ludarium review queue](docs/screenshots/living-archive-audit/audit-attention-desktop.png) |
+### Browse your library
+
+Find a title, narrow the list by platform, and open the record to inspect its versions and supporting files.
+
+![Ludarium library with search filters and fictional game covers](docs/screenshots/living-archive-audit/audit-library-desktop.png)
+
+<details>
+<summary>See the library on a phone</summary>
+
+<img src="docs/screenshots/living-archive-audit/audit-library-mobile.png" width="390" alt="Ludarium mobile library with compact filters and a two-column cover grid">
+
+</details>
+
+### Review uncertain matches
+
+Use **Attention** to review incomplete bundles and other findings with the scan evidence beside each decision.
+
+![Ludarium attention view showing a synthetic incomplete bundle](docs/screenshots/living-archive-audit/audit-attention-desktop.png)
 
 ## What you can do
 

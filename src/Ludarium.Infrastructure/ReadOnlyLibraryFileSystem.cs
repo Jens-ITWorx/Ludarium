@@ -5,6 +5,8 @@ namespace Ludarium.Infrastructure;
 
 public sealed partial class ReadOnlyLibraryFileSystem : IReadOnlyLibraryFileSystem
 {
+    public const int OpenReadBufferSize = 16 * 1024;
+
     public RootVerification Verify(string path)
     {
         try
@@ -48,8 +50,11 @@ public sealed partial class ReadOnlyLibraryFileSystem : IReadOnlyLibraryFileSyst
     {
         cancellationToken.ThrowIfCancellationRequested();
         var path = ResolveContainedPath(root, relativePath);
+        // A small buffer serves the header sniffing and the many short structured reads (ISO, ZIP, CUE).
+        // Reads at least this large, such as the 1 MiB pooled hashing chunks and streamed play content,
+        // bypass the FileStream buffer entirely, so a larger per-open buffer only cost an allocation.
         Stream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            OpenReadBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
         return ValueTask.FromResult(stream);
     }
 

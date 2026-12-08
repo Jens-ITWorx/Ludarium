@@ -31,10 +31,10 @@
       },
       "Microsoft.AspNetCore.OpenApi": {
         "type": "Transitive",
-        "resolved": "10.0.11",
-        "contentHash": "R/1EATnPLU+gRfB6lwVkMcymmyAY5ppBBdRN/5lhNEiT3xP1sWccuSFkU/f1lQvN/WgRq5Vn8AhCdE3fqgsL/w==",
+        "resolved": "10.0.15",
+        "contentHash": "pptFDPMWyPDDtt68s/HsvLYeHJ0WQtntjyve6ztp/5MrLOEzdZvafYIyWSeErtexIGaB8XGYCnnUK8T/Vn4MwQ==",
         "dependencies": {
-          "Microsoft.OpenApi": "[2.7.5, 3.0.0)"
+          "Microsoft.OpenApi": "[2.13.0, 3.0.0)"
         }
       },
       "Microsoft.CodeCoverage": {
@@ -57,8 +57,8 @@
       },
       "Microsoft.OpenApi": {
         "type": "Transitive",
-        "resolved": "2.11.0",
-        "contentHash": "/ignjfdeKT2SGLIR7QEv19KnI0rvoxRG/TYDOZdK9EsWLjKK9IK8i1Mo5NRm9PRV3i64DzlTqnIflWvoyfljLg=="
+        "resolved": "2.13.0",
+        "contentHash": "wavlgBYnn7uU/ZGhFHNl0UlDOlwz+6KRduKkqdCCbfxxANaQ1rmBpETVGdwXanAM6twQOxsvI3CBEGF4OScbeQ=="
       },
       "Microsoft.TestPlatform.ObjectModel": {
         "type": "Transitive",
@@ -83,18 +83,18 @@
       },
       "OpenMcdf": {
         "type": "Transitive",
-        "resolved": "3.2.0",
-        "contentHash": "n/iojS7V77YjM6IBbXaP0ZI8EELhJ2j6XRjx9NxMyUtjcM4a0yr0fWqO1y7lgd3CgYwnDugaKlO9c7Os8VxNtg=="
+        "resolved": "3.3.0",
+        "contentHash": "a7lcs+yTDzPRRS82KMmU/eVCMKbJrDStD1Yt+6RRZIsDxU006IdxEVkmMLvxt2hB5YS3Imfcxrdwywtv29ogjw=="
       },
       "SharpCompress": {
         "type": "Transitive",
-        "resolved": "0.50.4",
-        "contentHash": "/hxjUR7DEX6mky8/LQXyrnrKioOL6D6veAID1EZpro+q4s02x5dHEYBV3qjEN6lDYYilDoQQ76BcmQj+lRx51w=="
+        "resolved": "0.50.7",
+        "contentHash": "amxjOlPKUFb33ohAVahPCCBHLtToYOOb6JGyM40q8DnT6KYoBLW1TtW6uLEXbv40S7ej6ikf6VmAXGBaFL6Klg=="
       },
       "System.IO.Hashing": {
         "type": "Transitive",
-        "resolved": "10.0.11",
-        "contentHash": "OzKDcIRkeNJeC8qAsbn8yJXnfTLP1dtkWILe+T56Gf/z+IkAASi7sMqLqJQat08j5z/mRN5xVtoAwbkMNMoBUQ=="
+        "resolved": "10.0.15",
+        "contentHash": "8dyz8adVemyDILwoEFTCq2NsB6XgqOgVHbnv0XgnttQac76XUR3S5L2qcIkJJqOw97mjQttCTWccyk4DKtfm3Q=="
       },
       "xunit.abstractions": {
         "type": "Transitive",
@@ -147,20 +147,20 @@
       "ludarium.api": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Application": "[1.0.0, )",
-          "Ludarium.Infrastructure": "[1.0.0, )",
-          "Microsoft.AspNetCore.OpenApi": "[10.0.11, )",
-          "Microsoft.OpenApi": "[2.11.0, )",
+          "Ludarium.Application": "[0.4.47-rc.1, )",
+          "Ludarium.Infrastructure": "[0.4.47-rc.1, )",
+          "Microsoft.AspNetCore.OpenApi": "[10.0.15, )",
+          "Microsoft.OpenApi": "[2.13.0, )",
           "Yarp.ReverseProxy": "[2.3.0, )"
         }
       },
       "ludarium.application": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Domain": "[1.0.0, )",
-          "OpenMcdf": "[3.2.0, )",
-          "SharpCompress": "[0.50.4, )",
-          "System.IO.Hashing": "[10.0.11, )"
+          "Ludarium.Domain": "[0.4.47-rc.1, )",
+          "OpenMcdf": "[3.3.0, )",
+          "SharpCompress": "[0.50.7, )",
+          "System.IO.Hashing": "[10.0.15, )"
         }
       },
       "ludarium.domain": {
@@ -169,8 +169,8 @@
       "ludarium.infrastructure": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Application": "[1.0.0, )",
-          "Ludarium.Domain": "[1.0.0, )",
+          "Ludarium.Application": "[0.4.47-rc.1, )",
+          "Ludarium.Domain": "[0.4.47-rc.1, )",
           "Npgsql": "[10.0.3, )"
         }
       }

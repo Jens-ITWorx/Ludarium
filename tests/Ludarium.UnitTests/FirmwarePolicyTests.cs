@@ -30,4 +30,12 @@ public sealed class FirmwarePolicyTests
     public void UnknownSlotsAndUnsafeExtensionsFailClosed(string platform, string slot, string fileName) =>
         Assert.Throws<FirmwareValidationException>(() =>
             FirmwarePolicy.ValidateFileName(FirmwarePolicy.Get(platform, slot), fileName));
+
+    [Fact]
+    public void Switch2KeysAreTheirOwnSlots()
+    {
+        Assert.Equal("switch2", FirmwarePolicy.Get("switch2", "prod-keys").Platform);
+        Assert.Equal("switch2", FirmwarePolicy.Get("switch2", "title-keys").Platform);
+        Assert.Contains("Eglantine", FirmwarePolicy.Get("switch2", "prod-keys").RuntimeState);
+    }
 }

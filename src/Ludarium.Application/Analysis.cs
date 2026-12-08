@@ -30,6 +30,8 @@ public static partial class ArtifactAnalysis
         ["gamecube"] = "gamecube",
         ["wii"] = "wii",
         ["switch"] = "switch",
+        ["switch 2"] = "switch2",
+        ["switch2"] = "switch2",
         ["ps1"] = "psx",
         ["psx"] = "psx",
         ["ps2"] = "ps2",
@@ -106,6 +108,9 @@ public static partial class ArtifactAnalysis
         [".wia"] = (MediaType.DiscImage, null),
         [".wud"] = (MediaType.DiscImage, "wiiu"),
         [".wux"] = (MediaType.DiscImage, "wiiu"),
+        // Cemu's Wii U archive (ZArchive). The extension is specific to the format; it packs a
+        // title's file tree, so it is an archive rather than a disc image.
+        [".wua"] = (MediaType.Archive, "wiiu"),
         [".gdi"] = (MediaType.DiscDescriptor, null),
         [".cdi"] = (MediaType.DiscImage, "dreamcast"),
         [".pbp"] = (MediaType.DiscImage, null),
@@ -121,6 +126,7 @@ public static partial class ArtifactAnalysis
         [".sg"] = (MediaType.Rom, "sg1000"),
         [".xci"] = (MediaType.DiscImage, "switch"),
         [".nsp"] = (MediaType.DiscImage, "switch"),
+        [".nup"] = (MediaType.DiscImage, "switch2"),
         [".zip"] = (MediaType.Archive, null),
         [".7z"] = (MediaType.Archive, null),
         [".exe"] = (MediaType.WindowsPackage, "windows"),
@@ -142,6 +148,14 @@ public static partial class ArtifactAnalysis
     };
 
     /// <summary>
+    /// Extensions shared by unrelated formats. They classify only when their header signature is
+    /// present: a .wad may be a Wii title or a Doom data file, and a .pkg may be a PlayStation 4/5,
+    /// PlayStation 3 or macOS installer package. Without the signature they remain Unknown. A .rar
+    /// is only an archive when the RAR marker is present.
+    /// </summary>
+    private static readonly string[] SignatureOnlyExtensions = [".wad", ".pkg", ".rar"];
+
+    /// <summary>
     /// Every extension the identifier recognises, without its leading dot.
     /// </summary>
     /// <remarks>
@@ -150,7 +164,10 @@ public static partial class ArtifactAnalysis
     /// extension the identifier reads a Mega Drive header from.
     /// </remarks>
     public static IReadOnlyCollection<string> KnownExtensions { get; } =
-        Extensions.Keys.Select(key => key.TrimStart('.')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Extensions.Keys.Concat(SignatureOnlyExtensions).Select(key => key.TrimStart('.')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The platforms that use the 0x7F "CNT" package container.</summary>
+    private static readonly HashSet<string> CntPackagePlatforms = new(StringComparer.OrdinalIgnoreCase) { "ps4", "ps5" };
 
     public static Classification Classify(string relativePath, ReadOnlySpan<byte> header, string? platformHint = null)
     {
@@ -162,11 +179,26 @@ public static partial class ArtifactAnalysis
         string? signature = null;
         if (header.StartsWith("MZ"u8)) { signatureType = MediaType.WindowsPackage; signature = "PE/MZ"; }
         else if (header.StartsWith("PK\x03\x04"u8)) { signatureType = MediaType.Archive; signature = "ZIP"; }
+        // RAR marker blocks: 52 61 72 21 1A 07 00 (RAR 1.5-4.x) and 52 61 72 21 1A 07 01 00 (RAR 5).
+        // Every volume of a multi-volume set opens with the marker, so the archive header that follows
+        // tells a first volume from a continuation without reading past the bytes already in hand.
+        else if (header.StartsWith(ArchiveSetAnalysis.Rar5Marker)) { signatureType = MediaType.Archive; signature = ArchiveSetAnalysis.Rar5Signature; }
+        else if (header.StartsWith(ArchiveSetAnalysis.Rar4Marker)) { signatureType = MediaType.Archive; signature = ArchiveSetAnalysis.Rar4Signature; }
         else if (header.StartsWith("NES\x1A"u8)) { signatureType = MediaType.Rom; signature = "iNES"; }
         else if (header.StartsWith("MComprHD"u8)) { signatureType = MediaType.DiscImage; signature = "CHD"; }
         else if (header.StartsWith("CISO"u8)) { signatureType = MediaType.DiscImage; signature = "PSP CSO"; }
         else if (header.StartsWith("\0PBP"u8)) { signatureType = MediaType.DiscImage; signature = "PlayStation PBP"; }
         else if (header.StartsWith("PFS0"u8)) { signatureType = MediaType.DiscImage; signature = "Switch PFS0"; }
+        // Eglantine's NUP bundle (a base game with its updates and DLC) opens with "NUP" and format 1.
+        // Only Eglantine reads it, so a NUP is a Switch 2 game wherever it lies (ADR 0099).
+        else if (header.StartsWith("NUP\x01"u8)) { signatureType = MediaType.DiscImage; signature = "Eglantine NUP"; }
+        // PlayStation 4/5 packages open with 0x7F 'C' 'N' 'T'. The magic does not tell the two consoles
+        // apart, so the platform comes only from a ps4/ps5 library directory.
+        else if (header.StartsWith("\u007FCNT"u8)) { signatureType = MediaType.DiscImage; signature = "PlayStation CNT package"; }
+        // Wii installable titles: a 0x20-byte header size followed by the "Is" (or boot2 "ib") type.
+        else if (header.Length >= 8 && header[..4].SequenceEqual(new byte[] { 0x00, 0x00, 0x00, 0x20 }) &&
+            (header.Slice(4, 4).SequenceEqual("Is\0\0"u8) || header.Slice(4, 4).SequenceEqual("ib\0\0"u8)))
+        { signatureType = MediaType.Rom; signature = "Wii WAD"; }
         else if (header.Length >= 0x104 && header.Slice(0x100, 4).SequenceEqual("HEAD"u8)) { signatureType = MediaType.DiscImage; signature = "Switch XCI"; }
         else if (header.Length >= 8 && header.Slice(4, 4).SequenceEqual(new byte[] { 0x24, 0xFF, 0xAE, 0x51 })) { signatureType = MediaType.Rom; signature = "GBA"; }
         else if (header.Length >= 4 && header[..4].SequenceEqual(new byte[] { 0x80, 0x37, 0x12, 0x40 })) { signatureType = MediaType.Rom; signature = "N64 big-endian"; }
@@ -219,10 +251,35 @@ public static partial class ArtifactAnalysis
             "SNES cartridge" => "snes",
             "PSP CSO" => "psp",
             "Switch PFS0" or "Switch XCI" => "switch",
+            "Eglantine NUP" => "switch2",
+            "Wii WAD" => "wii",
             _ => null
         };
         var platform = signaturePlatform ?? platformHint ?? byExtension.Platform;
-        if (signaturePlatform is not null && platformHint is not null &&
+        // ADR 0099: Switch 2 games use Switch 1's NSP/XCI containers, so for these two platforms alone the
+        // folder decides. A Switch 2 folder claims nothing that is not a Switch container.
+        var switch2Container = platformHint == "switch2" &&
+            (signaturePlatform == "switch" || (signaturePlatform is null && byExtension.Platform == "switch"));
+        if (switch2Container)
+        {
+            platform = "switch2";
+            evidence.Add(new("platform.family", "switch:switch2", "configured-path", "1", Confidence.High, now));
+        }
+        else if (platformHint == "switch2" && platform == "switch2")
+        {
+            platform = signaturePlatform ?? byExtension.Platform;
+        }
+        if (signature == "PlayStation CNT package" && (platform is null || !CntPackagePlatforms.Contains(platform)))
+            platform = null;
+        if (signature is ArchiveSetAnalysis.Rar4Signature or ArchiveSetAnalysis.Rar5Signature)
+        {
+            var volume = ArchiveSetAnalysis.ReadRarVolumeRole(header, relativePath);
+            evidence.Add(new("archive.volume", volume, "rar-header", "1", Confidence.Deterministic, now));
+            // A continuation volume is one slice of the archive its first volume names. It carries no
+            // platform of its own, so it never becomes a separate game in the catalog.
+            if (volume == ArchiveSetAnalysis.ContinuationVolume) platform = null;
+        }
+        if (signaturePlatform is not null && platformHint is not null && !switch2Container &&
             !signaturePlatform.Equals(platformHint, StringComparison.OrdinalIgnoreCase))
             evidence.Add(new("platform.conflict", $"directory:{platformHint};signature:{signaturePlatform}",
                 "builtin", "1", Confidence.High, now));
@@ -422,6 +479,10 @@ public static partial class ArtifactAnalysis
     }
 
     private static string NormalizePlatformDirectory(string value) => value.Trim().Replace("-Games", string.Empty, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The platform a console folder name stands for (<c>ngc</c> → gamecube, <c>switch 2</c> → switch2), or null.</summary>
+    public static string? PlatformOfDirectory(string folder) =>
+        PlatformDirectories.TryGetValue(NormalizePlatformDirectory(folder), out var platform) ? platform : null;
 
     public static async Task<HashResult> HashAsync(Stream stream, bool compatibilityHashes, CancellationToken cancellationToken)
     {
@@ -641,6 +702,15 @@ public static partial class WindowsPackageAnalysis
         return Enumerable.Range(numbers[0], numbers[^1] - numbers[0] + 1).Except(numbers).ToArray();
     }
 
+    /// <summary>
+    /// Whether a file is named like a repacker's installer payload: FitGirl's <c>fg-01.bin</c>,
+    /// <c>fg-selective-english.bin</c> or <c>fg-optional-bonus.bin</c>, or ElAmigos' <c>elamigos-1.bin</c>.
+    /// </summary>
+    public static bool IsRepackPayload(string fileName) => RepackPayloadRegex().IsMatch(Path.GetFileName(fileName));
+
     [GeneratedRegex("(?:^|[-_.])(\\d{1,4})\\.(?:bin|cab|dat)$", RegexOptions.IgnoreCase)]
     private static partial Regex NumberedPayloadRegex();
+
+    [GeneratedRegex("^(?:fg|elamigos)-[a-z0-9-]+\\.bin$", RegexOptions.IgnoreCase)]
+    private static partial Regex RepackPayloadRegex();
 }

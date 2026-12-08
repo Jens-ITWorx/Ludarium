@@ -36,7 +36,8 @@
   window.EJS_startOnLoaded = true;
   window.EJS_threads = core === "ppsspp";
   window.EJS_alignStartButton = "center";
-  window.EJS_defaultOptions = { "save-state-location": "browser", rewindEnabled: "enabled" };
+  const baseOptions = { "save-state-location": "browser", rewindEnabled: "enabled" };
+  window.EJS_defaultOptions = baseOptions;
   window.EJS_Buttons = { exitEmulation: false };
   window.EJS_onGameError = (error) => fail(error instanceof Error ? error.message : "The emulator rejected this file.");
   let preserveQueue = Promise.resolve();
@@ -86,6 +87,56 @@
       .filter((cheat) => typeof cheat.name === "string" && typeof cheat.code === "string")
       .slice(0, 500).map((cheat) => [cheat.name, cheat.code]) : [];
   };
+  const settings = async () => {
+    const response = await fetch(`/api/v1/play-sessions/${session}/settings?token=${encodeURIComponent(token)}`, {
+      headers: { Accept: "application/json" }, cache: "no-store"
+    });
+    if (!response.ok) throw new Error(`Emulator settings HTTP ${response.status}`);
+    const result = await response.json();
+    return result.options && typeof result.options === "object" ? result.options : {};
+  };
+  // EmulatorJS prefers what this browser stored for a game over its defaults, and stores every value it
+  // has as soon as anything changes. What was set in Ludarium has to replace those copies to win.
+  const overrideStoredSettings = (options) => {
+    try {
+      const suffix = `-${window.EJS_gameName}-settings`;
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (!key?.startsWith("ejs-") || !key.endsWith(suffix)) continue;
+        const stored = JSON.parse(localStorage.getItem(key));
+        if (!stored?.settings) continue;
+        Object.assign(stored.settings, options);
+        localStorage.setItem(key, JSON.stringify(stored));
+      }
+    } catch (error) {
+      console.warn("Ludarium could not apply emulator settings over this browser's own", error);
+    }
+  };
+  // A disc set arrives as an archive of stored files. EmulatorJS would hand it to its unzip worker, which
+  // holds several copies and takes a browser tab down at about 600 MB, while the bytes are already there.
+  // Anything else still goes to that worker.
+  const readStoredArchives = () => {
+    let compression;
+    Object.defineProperty(window, "EJS_COMPRESSION", {
+      configurable: true,
+      get: () => compression,
+      set: (value) => {
+        compression = value;
+        const extract = value.prototype.decompressFile;
+        value.prototype.decompressFile = function (method, data, updateMsg, onFile) {
+          const stored = method === "zip" && typeof onFile === "function" ? window.LudariumStoredArchive?.entries(data) : null;
+          if (!stored) return extract.call(this, method, data, updateMsg, onFile);
+          document.body.dataset.storedArchive = String(stored.length);
+          const files = {};
+          for (const file of stored) {
+            onFile(file.name, data.subarray(file.start, file.start + file.size));
+            files[file.name] = true;
+          }
+          return Promise.resolve(files);
+        };
+      }
+    });
+  };
   const applySave = (manager, bytes) => {
     const path = manager.getSaveFilePath();
     if (!path || !path.startsWith("/")) throw new Error("The selected core did not provide a contained save location.");
@@ -104,9 +155,12 @@
   const start = async () => {
     const detail = status.querySelector("span");
     if (detail) detail.textContent = "Checking Ludarium for a compatible save and savestate…";
-    const [savedGame, savedState, matchedCheats] = await Promise.all([
-      restore("Save"), restore("SaveState"), cheats().catch((error) => { console.warn("Ludarium cheat lookup unavailable", error); return []; })
+    const [savedGame, savedState, matchedCheats, options] = await Promise.all([
+      restore("Save"), restore("SaveState"), cheats().catch((error) => { console.warn("Ludarium cheat lookup unavailable", error); return []; }),
+      settings().catch((error) => { console.warn("Ludarium emulator settings unavailable", error); return {}; })
     ]);
+    window.EJS_defaultOptions = { ...baseOptions, ...options };
+    overrideStoredSettings(options);
     window.EJS_cheats = matchedCheats;
     document.body.dataset.cheatCount = String(matchedCheats.length);
     window.EJS_onGameStart = () => {
@@ -127,6 +181,7 @@
         fail(error instanceof Error ? error.message : "Stored game data could not be restored safely.");
       }
     };
+    readStoredArchives();
     const loader = document.createElement("script");
     loader.src = "/emulatorjs/data/loader.js";
     loader.onerror = () => fail("The bundled EmulatorJS runtime is unavailable.");

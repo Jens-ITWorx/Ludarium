@@ -13,8 +13,10 @@ const presentations: Record<string, PlatformPresentation> = {
   ps5: { asset: "ps5.png", hardware: "PlayStation 5", category: "Home console", era: "Current generation", accent: "#5e9cff", glow: "#315fdb" },
   ps4: { asset: "ps4-cutout.png", hardware: "PlayStation 4", category: "Home console", era: "Eighth generation", accent: "#5e9cff", glow: "#315fdb" },
   ps3: { asset: "ps3-cutout.png", hardware: "PlayStation 3", category: "Home console", era: "Seventh generation", accent: "#799fff", glow: "#334f9c" },
-  windows: { asset: "windows.jpg", hardware: "Gaming PC", category: "PC", era: "Desktop library", accent: "#42c8ec", glow: "#087fae" },
+  windows: { asset: "windows-cutout.png", hardware: "Gaming PC", category: "PC", era: "Desktop library", accent: "#42c8ec", glow: "#087fae" },
   switch: { asset: "switch-cutout.png", hardware: "Nintendo Switch", category: "Hybrid console", era: "Nintendo Switch", accent: "#ff5964", glow: "#d72638" },
+  // No Switch 2 portrait is bundled yet; the Switch hardware stands in under its own name.
+  switch2: { asset: "switch-cutout.png", hardware: "Nintendo Switch 2", category: "Hybrid console", era: "Nintendo Switch 2", accent: "#ff5964", glow: "#d72638" },
   psx: { asset: "psx.png", hardware: "Original PlayStation", category: "Home console", era: "Fifth generation", accent: "#8da8dc", glow: "#415d91" },
   "3ds": { asset: "3ds.png", hardware: "Nintendo 3DS", category: "Dual-screen handheld", era: "Nintendo 3DS", accent: "#48b8e8", glow: "#176eae" },
   nds: { asset: "nds.png", hardware: "Nintendo DS Lite", category: "Dual-screen handheld", era: "Nintendo DS", accent: "#e2e8f3", glow: "#7183a7" },
@@ -49,12 +51,29 @@ const fallback: PlatformPresentation = {
   glow: "#415d91",
 };
 
+/**
+ * Intrinsic pixel sizes of the bundled artwork. Stating them lets the browser reserve each image's
+ * box before it decodes, so a platform rail or shelf does not shift as the hardware renders in.
+ */
+const assetSizes: Record<string, readonly [number, number]> = {
+  "3ds.png": [960, 868], "gamecube-cutout.png": [1254, 1254], "gb-cutout-v2.png": [1024, 1536], "gba.png": [960, 663],
+  "gbc-cutout.png": [1071, 1469], "n64.png": [960, 517], "nds.png": [960, 720], "nes.png": [960, 521], "ps2.png": [960, 850],
+  "ps3-cutout.png": [1254, 1254], "ps4-cutout.png": [1254, 1254], "ps5.png": [960, 1280], "psp.png": [960, 540],
+  "psvita.png": [960, 586], "psx.png": [960, 441], "snes-cutout-v2.png": [1672, 941], "switch-cutout.png": [1672, 940],
+  "wii.png": [960, 960], "wiiu-cutout.png": [1254, 1254], "windows-cutout.png": [700, 700], "xbox-cutout.png": [1254, 1254],
+  "xbox360-cutout.png": [1254, 1254], "xboxone-cutout.png": [1254, 1254], "xboxseries-cutout.png": [1254, 1254],
+  "generic-platform.svg": [960, 720],
+};
+const unknownAssetSize = [960, 720] as const;
+export const platformAssetSize = (asset: string) => assetSizes[asset] ?? unknownAssetSize;
+
 export function platformPresentation(platform: string) {
   return presentations[platform.toLowerCase()] ?? fallback;
 }
 
 export function PlatformVisual({ platform, compact = false }: { platform: string; compact?: boolean }) {
   const presentation = platformPresentation(platform);
+  const [width, height] = platformAssetSize(presentation.asset);
   const style = {
     "--platform-accent": presentation.accent,
     "--platform-glow": presentation.glow,
@@ -63,7 +82,7 @@ export function PlatformVisual({ platform, compact = false }: { platform: string
   return (
     <span className={`hardware-portrait platform-art-${platform.toLowerCase()}${compact ? " compact" : ""}`} style={style}>
       <span className="hardware-portrait-light" aria-hidden="true" />
-      <img src={`/platforms/${presentation.asset}`} alt="" aria-hidden="true" loading="lazy" />
+      <img src={`/platforms/${presentation.asset}`} alt="" aria-hidden="true" loading="lazy" decoding="async" width={width} height={height} />
       {!compact && (
         <span className="hardware-portrait-caption">
           <small>{presentation.category}</small>

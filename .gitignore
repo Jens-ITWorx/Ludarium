@@ -13,7 +13,10 @@
 *.user
 *.log
 artifacts/
-deploy/data/
+deploy/data/*
+!deploy/data/app/
+deploy/data/app/*
+!deploy/data/app/.ludarium-source-checkout
 .stitch-reference/
 
 # Produced by the Docker build (web bundle plus the emulator payloads).

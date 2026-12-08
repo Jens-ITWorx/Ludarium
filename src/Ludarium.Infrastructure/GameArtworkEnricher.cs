@@ -14,14 +14,35 @@ internal sealed record RetailArtworkSource(string Url, string Provider, string M
 
 public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, ILudariumStore store)
 {
-    private static readonly HttpClient Client = new(new SocketsHttpHandler
+    // Public addresses only, no automatic redirects: every URL and redirect hop is checked against
+    // ArtworkHosts by OutboundHttp.SendAsync before it is fetched.
+    private static readonly HttpClient Client = OutboundHttp.CreateClient(TimeSpan.FromSeconds(20), decompress: true);
+
+    /// <summary>
+    /// The hosts artwork, artwork indexes and catalogs are fetched from. A provider response (the
+    /// Nintendo search's <c>image_url</c>, an index entry) can only select a file on one of these.
+    /// A leading dot also admits subdomains.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> ArtworkHosts =
+    [
+        "thumbnails.libretro.com",
+        "gamesdb-images.launchbox.gg",
+        "gamesdb.launchbox-app.com",
+        ".nintendo-europe.com",
+        "www.wog.ch",
+        "psxdatacenter.com",
+        "shared.cloudflare.steamstatic.com"
+    ];
+
+    internal static bool IsAllowedArtworkSource(Uri uri) => OutboundHttp.IsHttpsHost(uri, ArtworkHosts);
+
+    /// <summary>An absolute https URL on an allowed artwork host, or null. Scheme-relative URLs are read as https.</summary>
+    internal static Uri? AllowedArtworkUri(string? url)
     {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
-        AutomaticDecompression = DecompressionMethods.All
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(20)
-    };
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        if (url.StartsWith("//", StringComparison.Ordinal)) url = "https:" + url;
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && IsAllowedArtworkSource(uri) ? uri : null;
+    }
     private static readonly SemaphoreSlim NetworkSlots = new(4, 4);
     private static readonly SemaphoreSlim EnrichmentGate = new(1, 1);
     private readonly ConcurrentDictionary<string, Task<IReadOnlyDictionary<string, string>>> indexes = new(StringComparer.OrdinalIgnoreCase);
@@ -60,6 +81,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         ["ps2"] = "Sony Playstation 2",
         ["psx"] = "Sony Playstation",
         ["switch"] = "Nintendo Switch",
+        ["switch2"] = "Nintendo Switch 2",
         ["wiiu"] = "Nintendo Wii U",
         ["wii-u"] = "Nintendo Wii U",
         ["wii"] = "Nintendo Wii",
@@ -94,6 +116,8 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         ["pokemonyellowversion"] = "Pokemon Yellow Version Special Pikachu Edition",
         ["spidermanmilesmorales"] = "Marvel's Spider-Man Miles Morales",
         ["spidermanremastered"] = "Marvel's Spider-Man Remastered",
+        ["skyrim"] = "The Elder Scrolls V Skyrim Special Edition",
+        ["supermariobroswonders"] = "Super Mario Bros. Wonder",
         ["thejakanddaxtertrilogy"] = "The Jak and Daxter Collection",
         ["thewalkingdeadseries"] = "The Walking Dead The Telltale Definitive Series",
         ["tetrispsn"] = "Tetris",
@@ -102,6 +126,12 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
     };
     private static readonly Dictionary<string, (string Image, string Product, string Provider, string MatchMethod)> CuratedArtwork = new(StringComparer.Ordinal)
     {
+        ["ps4\0callofdutymodernwarfareremastered"] = ("https://www.wog.ch/nas/cover_xl/p4/ps4_codmodernwarfareremasterede.jpg", "https://www.wog.ch/en/index.cfm/details/product/106672-Call-of-Duty-Modern-Warfare-Remastered", "WorldOfGames", "curated-retailer-platform-box-front"),
+        ["ps4\0reddeadredemption2"] = ("https://www.wog.ch/nas/cover_xl/p4/ps4_reddeadredemption2e.jpg", "https://www.wog.ch/en/index.cfm/details/product/54382-Red-Dead-Redemption-2-EN", "WorldOfGames", "curated-retailer-platform-box-front"),
+        ["ps4\0theelderscrollsvskyrimspecial"] = ("https://www.wog.ch/nas/cover_xl/p4/ps4_elderscrollsvskyrimse.jpg", "https://www.wog.ch/en/index.cfm/details/product/52191-The-Elder-Scrolls-5-Skyrim-Special-Edition", "WorldOfGames", "curated-retailer-platform-box-front"),
+        ["ps4\0uncharted4athiefsend"] = ("https://www.wog.ch/nas/cover_xl/p4/ps4_uncharted4hits.jpg", "https://www.wog.ch/en/index.cfm/details/product/36565-Uncharted-4-A-Thiefs-End", "WorldOfGames", "curated-retailer-platform-box-front"),
+        ["switch2\0supermariobroswonder"] = ("https://www.wog.ch/nas/cover_xl/s2/s2_supermariobroswonderplusbellabelparke.jpg", "https://www.wog.ch/en/index.cfm/details/product/245032-Super-Mario-Bros-Wonder-Nintendo-Switch-2-Edition-Bellabel-Park", "WorldOfGames", "curated-retailer-platform-box-front"),
+        ["switch2\0yoshiandthemysteriousbook"] = ("https://www.wog.ch/nas/cover_xl/s2/s2_yoshiandthemysteriousbook.jpg", "https://www.wog.ch/en/index.cfm/details/product/244143-Yoshi-and-the-Mysterious-Book-EN", "WorldOfGames", "curated-retailer-platform-box-front"),
         ["ps5\0asterixandobelixslapthemall"] = ("https://www.wog.ch/nas/cover_xl/p5/p5_asterixobelixslapthemalle.jpg", "https://www.wog.ch/en/index.cfm/details/product/163417-Asterix-Obelix-Slap-them-All", "WorldOfGames", "curated-retailer-platform-box-front"),
         ["ps5\0callofdutyblackops6"] = ("https://www.wog.ch/nas/cover_xl/p5/p5_callofdutyblackops6e.jpg", "https://www.wog.ch/en/index.cfm/details/product/205943-Call-of-Duty-Black-Ops-6-EN", "WorldOfGames", "curated-retailer-platform-box-front"),
         ["ps5\0destroyallhumans2reprobed"] = ("https://www.wog.ch/nas/cover_xl/p5/p5_destroyallhumans2reprobede.jpg", "https://www.wog.ch/en/index.cfm/details/product/213841-Destroy-All-Humans-2-Reprobed", "WorldOfGames", "curated-retailer-platform-box-front"),
@@ -143,6 +173,13 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
                 foreach (var platform in platforms)
                 {
                     GameArtwork? selected = await store.GetSelectedGameArtworkAsync(game.Id, cancellationToken, platform);
+                    // An operator's choice or upload is a manual override (AGENTS rule 11): it is neither
+                    // re-scored, which would overwrite its verification, nor replaced by a provider match.
+                    if (IsOperatorDecision(selected))
+                    {
+                        anySelected = true;
+                        continue;
+                    }
                     if (selected is not null)
                     {
                         var evaluated = ArtworkQuality.EvaluateForPlatform(selected, platform);
@@ -151,11 +188,6 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
                         if (await artworkStore.OpenAsync(game.Id, cancellationToken, selected.Id, fallbackToCurrent: false) is { } existing)
                             await existing.Content.DisposeAsync();
                         else selected = null;
-                        if (selected?.Source.Equals("Uploaded", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            anySelected = true;
-                            continue;
-                        }
                         if (selected?.QualityScore >= ArtworkQuality.VerifiedThreshold)
                         {
                             anySelected = true;
@@ -217,13 +249,18 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         finally { EnrichmentGate.Release(); }
     }
 
+    internal static bool IsOperatorDecision(GameArtwork? selected) =>
+        selected is not null &&
+        (selected.VerificationStatus == ArtworkVerificationStatus.ManuallyVerified ||
+         selected.Source.Equals("Uploaded", StringComparison.OrdinalIgnoreCase));
+
     private async Task<RetailArtworkSource?> FindAsync(string title, string? platform, CancellationToken cancellationToken,
         HashSet<string>? excludedProviders = null)
     {
         excludedProviders ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         title = ArtworkLookupTitle(title);
         var curatedSource = FindCuratedRetailArtwork(title, platform);
-        if (!excludedProviders.Contains("WorldOfGames") && curatedSource is not null) return curatedSource;
+        if (curatedSource is not null && !excludedProviders.Contains(curatedSource.Provider)) return curatedSource;
         if (!excludedProviders.Contains("Libretro") && platform is not null && LibretroPlatforms.TryGetValue(platform, out var playlist))
         {
             var index = await indexes.GetOrAdd(playlist, key => LoadLibretroIndexAsync(key, cancellationToken));
@@ -243,7 +280,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
                 return new(url, "Libretro", "provider-title-platform-box-front", url);
             }
         }
-        if (!excludedProviders.Contains("Nintendo") && platform is ("switch" or "3ds" or "wii"))
+        if (!excludedProviders.Contains("Nintendo") && platform is ("switch" or "switch2" or "3ds" or "wii"))
         {
             var nintendo = await FindNintendoAsync(title, platform, cancellationToken);
             if (nintendo is not null) return new(nintendo.Value.Url, nintendo.Value.Provider,
@@ -338,7 +375,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         await NetworkSlots.WaitAsync(cancellationToken);
         try
         {
-            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await OutboundHttp.SendAsync(Client, new Uri(url), IsAllowedArtworkSource, cancellationToken);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is long length && length > maximumBytes) throw new InvalidDataException("Artwork catalog exceeds its download limit.");
             await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -364,9 +401,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         await NetworkSlots.WaitAsync(cancellationToken);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd(ReleaseIdentity.UserAgent);
-            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await OutboundHttp.SendAsync(Client, new Uri(url), IsAllowedArtworkSource, cancellationToken);
             if (!response.IsSuccessStatusCode) return null;
             var json = await ReadTextBoundedAsync(response.Content, 2 * 1024 * 1024, cancellationToken);
             using var document = JsonDocument.Parse(json);
@@ -377,8 +412,10 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
             {
                 if (!item.TryGetProperty("title", out var name) || !IsLikelyMatch(wanted, Normalize(name.GetString() ?? ""))) continue;
                 if (!MatchesNintendoPlatform(item, platform)) continue;
-                if (item.TryGetProperty("image_url", out var image) && image.GetString() is { Length: > 0 } cover)
-                    return (cover, "Nintendo");
+                // The image URL comes from the provider's response; only a Nintendo host is fetched.
+                if (item.TryGetProperty("image_url", out var image) && image.ValueKind == JsonValueKind.String &&
+                    AllowedArtworkUri(image.GetString()) is { } cover)
+                    return (cover.AbsoluteUri, "Nintendo");
             }
             return null;
         }
@@ -388,7 +425,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
     private static bool MatchesNintendoPlatform(JsonElement item, string platform)
     {
         if (!item.TryGetProperty("system_names_txt", out var systems) || systems.ValueKind != JsonValueKind.Array) return platform == "switch";
-        var expected = platform switch { "switch" => "Nintendo Switch", "3ds" => "Nintendo 3DS", "wii" => "Wii", _ => "" };
+        var expected = platform switch { "switch" => "Nintendo Switch", "switch2" => "Nintendo Switch 2", "3ds" => "Nintendo 3DS", "wii" => "Wii", _ => "" };
         return systems.EnumerateArray().Any(value => string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -398,9 +435,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         await NetworkSlots.WaitAsync(cancellationToken);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd(ReleaseIdentity.UserAgent);
-            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await OutboundHttp.SendAsync(Client, new Uri(url), IsAllowedArtworkSource, cancellationToken);
             response.EnsureSuccessStatusCode();
             var html = await ReadTextBoundedAsync(response.Content, 32 * 1024 * 1024, cancellationToken);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -415,14 +450,16 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         finally { NetworkSlots.Release(); }
     }
 
-    private static async Task<MemoryStream> DownloadAsync(string url, CancellationToken cancellationToken)
+    private static Task<MemoryStream> DownloadAsync(string url, CancellationToken cancellationToken) =>
+        DownloadAsync(Client, url, cancellationToken);
+
+    internal static async Task<MemoryStream> DownloadAsync(HttpClient client, string url, CancellationToken cancellationToken)
     {
+        var uri = AllowedArtworkUri(url) ?? throw new ArtworkValidationException("Artwork source is not an allowed https host.");
         await NetworkSlots.WaitAsync(cancellationToken);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd(ReleaseIdentity.UserAgent);
-            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await OutboundHttp.SendAsync(client, uri, IsAllowedArtworkSource, cancellationToken);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is > GameArtworkStore.MaximumBytes) throw new ArtworkValidationException("Remote artwork exceeds the 10 MiB limit.");
             var output = new MemoryStream();
@@ -494,12 +531,22 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
         return previous[right.Length];
     }
     private static string SearchTitle(string value) => SeparatorRegex().Replace(EditionNoiseRegex().Replace(CanonicalTitle(value), " "), " ").Trim();
-    private static string CanonicalTitle(string value) => PlatformSuffixRegex().Replace(BracketedSuffixRegex().Replace(value, " "), "").Replace("™", "").Replace("®", "").Trim();
+    private static string CanonicalTitle(string value)
+    {
+        var title = LeadingPlayStationSerialRegex().Replace(value.Trim(), "");
+        title = BracketedSuffixRegex().Replace(title, " ").Trim();
+        title = Switch2PackageSuffixRegex().Replace(title, "");
+        return PlatformSuffixRegex().Replace(title, "").Replace("™", "").Replace("®", "").Trim();
+    }
 
     [GeneratedRegex("href=\"([^\"]+\\.(?:png|jpg|jpeg|webp))\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ArtworkLinkRegex();
     [GeneratedRegex("[\\(\\[].*?[\\)\\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketedSuffixRegex();
+    [GeneratedRegex(@"^(?:CUSA|PPSA)\d{5}\s*[-–—_:]\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingPlayStationSerialRegex();
+    [GeneratedRegex(@"\s+Switch\s+2(?:\s+Edition)?\s+NUP\s+Base\s+Game$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Switch2PackageSuffixRegex();
     [GeneratedRegex("\\s+(?:PS[2345]|PSP|PSV|PS Vita|Switch|NDS|PC)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PlatformSuffixRegex();
     [GeneratedRegex("\\b(?:complete|deluxe|ultimate|definitive|standard|gold|collector'?s?|game of the year|goty|edition|incl(?:uding)? dlc|dlc unlocker|ce|usa|eur|europe|ntsc-u|clean|multi\\d*)\\b|\\b(?:NDS|PSV|PSP)-[a-z0-9]+\\b|\\bv\\d+(?:[ ._]\\d+)*|\\b(?:PPSA|CUSA)\\d+.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

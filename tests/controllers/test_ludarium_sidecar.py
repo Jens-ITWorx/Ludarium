@@ -126,6 +126,54 @@ class DesktopDisplayTests(unittest.TestCase):
         with mock.patch.object(sidecar.subprocess, "run", side_effect=run):
             self.assertEqual(sidecar.desktop_display("eden"), ":7")
 
+    def test_reads_the_display_from_xwayland_when_no_emulator_runs_yet(self):
+        # Eden no longer idles in the background, so at launch time no emulator has published a
+        # display. The compositor's Xwayland names its own display on its command line, which
+        # stays right after a restart where the newest socket does not.
+        def run(argv, **kwargs):
+            if argv[0].endswith("pgrep") and "-x" in argv and argv[-1] == "eden":
+                return mock.Mock(returncode=1, stdout="")
+            if argv[0].endswith("pgrep") and argv[-1] == "Xwayland":
+                return mock.Mock(returncode=0, stdout="472 Xwayland :1 -rootless -core -terminate 10 -listenfd 26\n")
+            raise AssertionError(f"unexpected command {argv}")
+        with mock.patch.object(sidecar.subprocess, "run", side_effect=run), \
+             mock.patch.object(sidecar.Path, "glob", autospec=True) as glob:
+            stale = mock.Mock()
+            stale.name = "X9"
+            stale.stat.return_value = mock.Mock(st_mtime_ns=999)
+            glob.return_value = [stale]
+            self.assertEqual(sidecar.desktop_display("eden"), ":1")
+
+    def test_uses_the_socket_that_is_listening_when_xwayland_starts_on_demand(self):
+        # labwc starts Xwayland lazily: until an X11 client connects only its socket exists, and
+        # sockets from earlier container starts linger beside it. Only the live one is listening.
+        def run(argv, **kwargs):
+            if argv[0].endswith("pgrep"):
+                return mock.Mock(returncode=1, stdout="")
+            if argv[0].endswith("ss"):
+                return mock.Mock(returncode=0, stdout=(
+                    "u_str LISTEN 0 4096 @/tmp/.X11-unix/X1 20511 * 0\n"
+                    "u_str LISTEN 0 4096 /tmp/.X11-unix/X1 20512 * 0\n"
+                    "u_str LISTEN 0 128 /run/dbus/system_bus_socket 1881 * 0\n"))
+            raise AssertionError(f"unexpected command {argv}")
+        with mock.patch.object(sidecar.subprocess, "run", side_effect=run), \
+             mock.patch.object(sidecar.Path, "glob", autospec=True) as glob:
+            stale = mock.Mock()
+            stale.name = "X9"
+            stale.stat.return_value = mock.Mock(st_mtime_ns=999)
+            glob.return_value = [stale]
+            self.assertEqual(sidecar.desktop_display("eden"), ":1")
+
+    def test_ignores_an_xwayland_line_without_a_display(self):
+        def run(argv, **kwargs):
+            if argv[-1] == "Xwayland":
+                return mock.Mock(returncode=0, stdout="472 Xwayland -rootless\n")
+            return mock.Mock(returncode=1, stdout="")
+        with mock.patch.object(sidecar.subprocess, "run", side_effect=run), \
+             mock.patch.object(sidecar.Path, "glob", autospec=True, return_value=[]), \
+             mock.patch.dict(os.environ, {"DISPLAY": ":4"}, clear=False):
+            self.assertEqual(sidecar.desktop_display("eden"), ":4")
+
     def test_falls_back_to_the_newest_socket_when_no_process_is_running(self):
         with mock.patch.object(sidecar.subprocess, "run",
                                return_value=mock.Mock(returncode=1, stdout="")), \

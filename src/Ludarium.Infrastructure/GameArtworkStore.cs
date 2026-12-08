@@ -87,6 +87,29 @@ public sealed class GameArtworkStore
         return true;
     }
 
+    /// <summary>
+    /// Copy a merged game's cover files to the survivor (ADR 0084). Files are copied, never moved, so an
+    /// undo finds them where they were; existing survivor files are kept.
+    /// </summary>
+    public int CopyAll(Guid fromGameId, Guid toGameId)
+    {
+        var copied = 0;
+        void Copy(string from, string to)
+        {
+            if (!File.Exists(from) || File.Exists(to)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(from, to);
+            copied++;
+        }
+        Copy(PathFor(fromGameId), PathFor(toGameId));
+        Copy(SourcePathFor(fromGameId), SourcePathFor(toGameId));
+        var candidates = Path.Combine(root, "candidates", fromGameId.ToString("N"));
+        if (Directory.Exists(candidates))
+            foreach (var file in Directory.EnumerateFiles(candidates))
+                Copy(file, Path.Combine(root, "candidates", toGameId.ToString("N"), Path.GetFileName(file)));
+        return copied;
+    }
+
     public int DeleteAll(Guid gameId)
     {
         var deleted = Delete(gameId) ? 1 : 0;

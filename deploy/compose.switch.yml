@@ -14,20 +14,63 @@ services:
       LUDARIUM_SWITCH_CONTROL_URL: http://eden:8765/
       LUDARIUM_SWITCH_CONTROL_TOKEN: ${SWITCH_CONTROL_TOKEN:?set the internal Eden control token}
       LUDARIUM_SWITCH_CATALOG_PREFIX: ${SWITCH_CATALOG_PREFIX:-roms/switch}
+      # Switch 2 through Eglantine (ADR 0099). Optional: every value defaults to empty, so a deploy
+      # without SWITCH2_* still renders and Ludarium keeps Switch 2 play closed.
+      LUDARIUM_SWITCH2_PLAYER_URL: ${SWITCH2_PLAYER_URL:-}
+      LUDARIUM_SWITCH2_KEYS_ROOT: /app/switch2-keys
+      LUDARIUM_SWITCH2_PROXY_URL: https://eden2:3001/
+      LUDARIUM_SWITCH2_PROXY_USERNAME: ${SWITCH2_REMOTE_USER:-}
+      LUDARIUM_SWITCH2_PROXY_PASSWORD: ${SWITCH2_REMOTE_PASSWORD:-}
+      LUDARIUM_SWITCH2_PROXY_CERT_SHA256: ${SWITCH2_PROXY_CERT_SHA256:-}
+      LUDARIUM_SWITCH2_EMBED_PORT: ${SWITCH2_EMBED_PORT:-1266}
+      LUDARIUM_SWITCH2_EMBED_ORIGIN: ${SWITCH2_EMBED_ORIGIN:-}
+      LUDARIUM_SWITCH2_CONTROL_URL: http://eden2:8765/
+      LUDARIUM_SWITCH2_CONTROL_TOKEN: ${SWITCH2_CONTROL_TOKEN:-}
+      LUDARIUM_SWITCH2_CATALOG_PREFIX: ${SWITCH2_CATALOG_PREFIX:-roms/switch 2}
+      # GameCube and Wii through Dolphin (ADR 0056). Optional like Switch 2: every value defaults to
+      # empty, and Ludarium keeps Dolphin play closed until its qualification fixture digest is set.
+      LUDARIUM_DOLPHIN_PLAYER_URL: ${DOLPHIN_PLAYER_URL:-}
+      LUDARIUM_DOLPHIN_PROXY_URL: https://dolphin:3001/
+      LUDARIUM_DOLPHIN_PROXY_USERNAME: ${DOLPHIN_REMOTE_USER:-}
+      LUDARIUM_DOLPHIN_PROXY_PASSWORD: ${DOLPHIN_REMOTE_PASSWORD:-}
+      LUDARIUM_DOLPHIN_PROXY_CERT_SHA256: ${DOLPHIN_PROXY_CERT_SHA256:-}
+      LUDARIUM_DOLPHIN_EMBED_PORT: ${DOLPHIN_EMBED_PORT:-1268}
+      LUDARIUM_DOLPHIN_EMBED_ORIGIN: ${DOLPHIN_EMBED_ORIGIN:-}
+      LUDARIUM_DOLPHIN_CONTROL_URL: http://dolphin:8765/
+      LUDARIUM_DOLPHIN_CONTROL_TOKEN: ${DOLPHIN_CONTROL_TOKEN:-}
+      LUDARIUM_DOLPHIN_FIXTURE_SHA256: ${DOLPHIN_FIXTURE_SHA256:-}
+      LUDARIUM_DOLPHIN_GAMECUBE_CATALOG_PREFIX: ${DOLPHIN_GAMECUBE_CATALOG_PREFIX:-roms/ngc}
+      LUDARIUM_DOLPHIN_WII_CATALOG_PREFIX: ${DOLPHIN_WII_CATALOG_PREFIX:-roms/wii}
+      # Shared with the emulator updater below (ADR 0098).
+      LUDARIUM_EMULATOR_UPDATES_ROOT: /app/data/emulator-updates
     ports:
       - ${SWITCH_EMBED_PORT:-1231}:8734
+      - ${SWITCH2_EMBED_PORT:-1266}:8734
+      - ${DOLPHIN_EMBED_PORT:-1268}:8734
     volumes:
       - ${SWITCH_DATA_ROOT:?set isolated app-owned Switch data}/config/.local/share/eden/keys:/app/switch-keys:rw
+      # Switch 2 keys and firmware are provisioned only into the Switch 2 sidecar (ADR 0099). The default
+      # sits next to the Switch data root, so rendering never needs SWITCH2_DATA_ROOT.
+      - ${SWITCH2_DATA_ROOT:-${SWITCH_DATA_ROOT}-2}/config/.local/share/eglantine/keys:/app/switch2-keys:rw
+    # The sidecars outside the deploy controller (compose.sidecars.yml) are reached on this shared
+    # network by their service names: eden2, dolphin (ADR 0100).
+    networks:
+      - default
+      - sidecars
+    # Switch play is optional and fails closed at runtime, so Ludarium only waits for the sidecar to
+    # be started. Waiting for its health would keep the library offline whenever the sidecar is slow.
     depends_on:
       eden:
-        condition: service_healthy
+        condition: service_started
 
   eden:
     container_name: ${SWITCH_CONTAINER_NAME:-Ludarium-Switch}
-    image: ${SWITCH_IMAGE:-ludarium/eden-controller:0.4.9-rc.1}
+    # The deploy controller does not build this image; it is built through AppOps. Name only an image
+    # that exists on the host (ADR 0095).
+    image: ${SWITCH_IMAGE:-ludarium/eden-controller:0.4.10-rc.1}
     labels:
       net.unraid.docker.webui: "${SWITCH_PUBLIC_URL:-http://[IP]:[PORT:1262]/}"
-      net.unraid.docker.icon: "/boot/config/plugins/dockerMan/images/Ludarium-icon.svg"
+      net.unraid.docker.icon: "/boot/config/plugins/dockerMan/images/Ludarium-icon.png"
       net.unraid.docker.managed: "dockerman"
       net.unraid.docker.shell: ""
     environment:
@@ -67,6 +110,12 @@ services:
     devices:
       - /dev/dri:/dev/dri
     shm_size: 1gb
+    pids_limit: 1024
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     volumes:
       - ${SWITCH_DATA_ROOT}/config:/config:rw
       - ${SWITCH_LIBRARY:?set the Switch source library}:/games:ro
@@ -83,3 +132,10 @@ services:
       retries: 12
       start_period: 30s
     restart: unless-stopped
+
+networks:
+  # Created once on the host (docker network create ludarium-sidecars) before the first rollout that
+  # carries this file; deploy/sidecars-up.sh creates it when missing.
+  sidecars:
+    name: ludarium-sidecars
+    external: true

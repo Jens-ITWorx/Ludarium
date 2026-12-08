@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { formatNumber } from "../../i18n/format";
 import type { CSSProperties } from "react";
 import { bytes, platformName } from "../../api/client";
 import type { PlatformSummary, StorageData } from "../../api/types";
@@ -58,8 +59,8 @@ function splitEntries(entries: AtlasEntry[], left: number, top: number, width: n
 export function buildArchiveAtlas(platforms: PlatformSummary[]): AtlasTile[] {
   if (!platforms.length) return [];
   const ranked = [...platforms].sort((a, b) => b.bytes - a.bytes || b.games - a.games || a.platform.localeCompare(b.platform));
-  const primary = ranked.slice(0, 6);
-  const remainder = ranked.slice(6);
+  const primary = ranked.slice(0, 4);
+  const remainder = ranked.slice(4);
   const entries: AtlasEntry[] = primary.map((platform) => ({
     ...platform,
     id: platform.platform,
@@ -106,7 +107,6 @@ export function ArchiveAtlas({ platforms, storage }: { platforms: PlatformSummar
   return (
     <div className="archive-atlas" aria-label="Interactive archive atlas">
       <div className="archive-atlas-map">
-        <div className="archive-atlas-map-heading" aria-hidden="true"><span>ARCHIVE TOPOLOGY</span><small>WEIGHTED BY STORED DATA</small></div>
         <ol aria-label="Platforms sized by stored data">
           {tiles.map((tile, index) => {
             const url = tile.aggregate
@@ -125,14 +125,15 @@ export function ArchiveAtlas({ platforms, storage }: { platforms: PlatformSummar
               <li key={tile.id} style={style} className={selected?.id === tile.id ? "selected" : ""}>
                 <a
                   href={url}
-                  aria-label={`${tile.label}, ${tile.games.toLocaleString()} games, ${bytes(tile.bytes)}`}
+                  aria-label={`${tile.label}, ${formatNumber(tile.games)} games, ${bytes(tile.bytes)}`}
+                  title={tile.label}
                   onFocus={() => setSelectedId(tile.id)}
                   onPointerEnter={() => setSelectedId(tile.id)}
                 >
                   <span className="archive-atlas-index">{String(index + 1).padStart(2, "0")}</span>
                   <span className="archive-atlas-tile-copy">
                     <b>{tile.label}</b>
-                    <small>{tile.games.toLocaleString()} games</small>
+                    <small>{formatNumber(tile.games)} games</small>
                     <em>{bytes(tile.bytes)}</em>
                   </span>
                   <i aria-hidden="true"><span /></i>
@@ -144,7 +145,6 @@ export function ArchiveAtlas({ platforms, storage }: { platforms: PlatformSummar
       </div>
       {selected && (
         <aside className="archive-atlas-ledger" aria-live="polite">
-          <span className="eyebrow">ARCHIVE LEDGER</span>
           <div className="archive-atlas-platform-mark" aria-hidden="true">
             {selected.aggregate ? <span>＋</span> : <PlatformVisual platform={selected.platform} compact />}
           </div>
@@ -153,17 +153,17 @@ export function ArchiveAtlas({ platforms, storage }: { platforms: PlatformSummar
             <p>{selected.aggregate ? "Smaller collections kept visible as one region." : "A measured region in your read-only archive."}</p>
           </div>
           <dl>
-            <div><dt>Archive share</dt><dd>{selectedShare.toLocaleString()}%</dd></div>
-            <div><dt>Games</dt><dd>{selected.games.toLocaleString()}</dd></div>
+            <div><dt>Archive share</dt><dd>{formatNumber(selectedShare)}%</dd></div>
+            <div><dt>Games</dt><dd>{formatNumber(selected.games)}</dd></div>
             <div><dt>Stored data</dt><dd>{bytes(selected.bytes)}</dd></div>
-            <div><dt>Indexed files</dt><dd>{selected.artifacts.toLocaleString()}</dd></div>
+            <div><dt>Indexed files</dt><dd>{formatNumber(selected.artifacts)}</dd></div>
           </dl>
           <a className="button secondary compact" href={selected.aggregate ? href("Library", "platforms") : `${href("Library", "games")}&platform=${encodeURIComponent(selected.platform)}`}>
             {selected.aggregate ? "Open platform overview" : "Open this shelf"}<span aria-hidden="true">→</span>
           </a>
           {storage?.libraries?.length ? (
             <div className="archive-atlas-sources">
-              <span>READ-ONLY SOURCES</span>
+              <span>Read-only sources</span>
               {storage.libraries.map((library) => <small key={library.name}><b data-l10n="off">{library.name}</b>{bytes(library.bytes)}</small>)}
             </div>
           ) : null}

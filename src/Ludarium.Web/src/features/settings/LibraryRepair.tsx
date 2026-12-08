@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatNumber } from "../../i18n/format";
 import { api, platformName } from "../../api/client";
 import type {
   BrowserPlayCapability,
@@ -193,7 +194,7 @@ export function LibraryRepair() {
     try {
       const status = await api<CheatCatalogStatus>("/system/cheats/refresh", { method: "POST" });
       setCheatStatus(status);
-      setMessage(`Cheat catalog ready with ${status.indexedFiles.toLocaleString()} platform-specific files.`);
+      setMessage(`Cheat catalog ready with ${formatNumber(status.indexedFiles)} platform-specific files.`);
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : "The cheat catalog could not be refreshed.");
     } finally { setRefreshingCheats(false); }
@@ -206,9 +207,9 @@ export function LibraryRepair() {
     </div>
     {error ? <LoadFailure title="Playability could not be checked" text={error} onRetry={() => setReload((value) => value + 1)} /> : !rows ? <>
       {playabilitySummary && <div className="repair-summary" aria-label="Collection playability summary">
-        <article><span>Playable copy present</span><b>{playabilitySummary.ready.toLocaleString()}</b><small>of {playabilitySummary.supported.toLocaleString()} games on supported platforms</small></article>
-        <article><span>Source repair needed</span><b>{playabilitySummary.blocked.toLocaleString()}</b><small>missing or unsupported linked source copy</small></article>
-        <article><span>Outside qualified players</span><b>{playabilitySummary.unsupported.toLocaleString()}</b><small>tracked without a playable claim</small></article>
+        <article><span>Playable copy present</span><b>{formatNumber(playabilitySummary.ready)}</b><small>of {formatNumber(playabilitySummary.supported)} games on supported platforms</small></article>
+        <article><span>Source repair needed</span><b>{formatNumber(playabilitySummary.blocked)}</b><small>missing or unsupported linked source copy</small></article>
+        <article><span>Outside qualified players</span><b>{formatNumber(playabilitySummary.unsupported)}</b><small>tracked without a playable claim</small></article>
       </div>}
       <Loading />
     </> : <>
@@ -247,13 +248,14 @@ export function LibraryRepair() {
       <div><h2>Automatic cheats</h2><p>Exact-title codes for the bundled browser emulators, cached locally and never guessed across regions.</p></div>
       <button disabled={refreshingCheats} onClick={() => void refreshCheats()}>{refreshingCheats ? "Refreshing…" : cheatStatus?.cached ? "Refresh catalog" : "Get cheat catalog"}</button>
     </div>
-    <div className="source-safety-note"><strong>{cheatStatus?.cached ? `${cheatStatus.indexedFiles.toLocaleString()} files indexed` : "Catalog not cached yet"}</strong><span>{cheatStatus?.cached ? `${cheatStatus.source} ${cheatStatus.version}. Matching cheats appear automatically in EmulatorJS’s Cheats menu.` : "The first browser play lookup can fetch the pinned Libretro index automatically, or you can prepare it now."} Cheats remain opt-in inside the player.</span></div>
+    <div className="source-safety-note"><strong>{cheatStatus?.cached ? `${formatNumber(cheatStatus.indexedFiles)} files indexed` : "Catalog not cached yet"}</strong><span>{cheatStatus?.cached ? `${cheatStatus.source} ${cheatStatus.version}. Matching cheats appear automatically in EmulatorJS’s Cheats menu.` : "The first browser play lookup can fetch the pinned Libretro index automatically, or you can prepare it now."} Cheats remain opt-in inside the player.</span></div>
 
     <div className="section-heading repair-naming-heading">
       <div><h2>Clean display names</h2><p>Review safer titles without renaming, moving or modifying the read-only source files.</p></div>
     </div>
     <div className="source-safety-note"><strong>Why display names?</strong><span>Source filenames are provenance and remain read-only. Applying a suggestion changes only Ludarium’s catalog title, is audited, and survives rescans as a manual override.</span></div>
-    {!games ? <Loading /> : naming.length === 0 ? <Empty title="Names already look clean" text="No conservative cleanup suggestions were found." /> : <div className="naming-review-list">
+    {/* The failure above already offers a retry; a spinner here would wait for data that is not coming. */}
+    {error && !games ? <p className="capability-note">Naming suggestions appear once the library can be read again.</p> : !games ? <Loading /> : naming.length === 0 ? <Empty title="Names already look clean" text="No conservative cleanup suggestions were found." /> : <div className="naming-review-list">
       {naming.map(({ game, suggestion }) => <article key={game.id}>
         <span><small>Current</small><s>{game.title}</s></span><span><small>Suggested display name</small><b>{suggestion}</b></span>
         <button disabled={renaming !== null} onClick={() => void applyDisplayName(game, suggestion)}>{renaming === game.id ? "Applying…" : "Use display name"}</button>

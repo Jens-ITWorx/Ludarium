@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { countOf, formatDate, formatNumber, plural } from "../../i18n/format";
 import { api, bytes, platformName } from "../../api/client";
 import type {
   BrowserPlayCapability,
@@ -20,10 +21,10 @@ import { href } from "../../app/routes";
 import { Icon } from "../../components/Icon";
 import { ArchivePipeline } from "../../components/ArchivePipeline";
 import { ArtworkPreview } from "../../components/ArtworkPreview";
+import { PlatformVisual } from "../../components/PlatformVisual";
 import { ArchiveAtlas } from "./ArchiveAtlas";
-import { Overlay } from "../../components/Overlay";
-import { BrowserPlayer } from "../library/BrowserPlayer";
-import { NativeRemotePlayer } from "../library/NativeRemotePlayer";
+import { Loading, Overlay, Skeleton } from "../../components/Overlay";
+import { BrowserPlayer, NativeRemotePlayer } from "../library/players";
 import { endNativeSession, fetchNativeCapabilities, nativePlayers, startNativeSession } from "../../api/nativePlayers";
 
 type SystemMetrics = {
@@ -33,9 +34,7 @@ type SystemMetrics = {
 
 export function attentionHeadline(value: unknown) {
   const count = Number(value) || 0;
-  return count === 1
-    ? "1 item needs attention"
-    : `${count.toLocaleString()} items need attention`;
+  return `${countOf(count, "item needs", "items need")} attention`;
 }
 
 export function lastPlayedLabel(value: string, now = Date.now()) {
@@ -47,15 +46,18 @@ export function lastPlayedLabel(value: string, now = Date.now()) {
   if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
   const days = Math.floor(hours / 24);
   if (days < 14) return `${days} ${days === 1 ? "day" : "days"} ago`;
-  return new Date(value).toLocaleDateString();
+  return formatDate(value);
 }
 
 export function Home({
   status,
   refresh,
+  statusError = "",
 }: {
   status: Status | null;
   refresh: () => void;
+  /** Why the archive status could not be read, when it could not. */
+  statusError?: string;
 }) {
   const [scans, setScans] = useState<Scan[]>([]);
   const [platforms, setPlatforms] = useState<PlatformSummary[]>([]);
@@ -63,6 +65,12 @@ export function Home({
   const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
   const [wishlistSummary, setWishlistSummary] = useState<WishlistSummary | null>(null);
   const [recentlyPlayed, setRecentlyPlayed] = useState<RecentlyPlayedGame[]>([]);
+  const [recentlyAdded, setRecentlyAdded] = useState<Game[]>([]);
+  // A shelf of covers shows only games that have one; a letter tile beside real art looks broken.
+  const [coverless, setCoverless] = useState<ReadonlySet<string>>(new Set());
+  // Whether the recent games have answered, apart from the slower sections, so Home can hold the
+  // place for play instead of showing the archive hero first and jumping when they arrive.
+  const [recentLoaded, setRecentLoaded] = useState(false);
   const [browserCapabilities, setBrowserCapabilities] = useState<Map<string, BrowserPlayCapability>>(new Map());
   // Every native player, not only Eden: Recently Played used to be unable to resume a Dolphin title.
   const [nativeCapabilities, setNativeCapabilities] = useState<Map<string, NativeRemotePlayCapability>>(new Map());
@@ -79,19 +87,24 @@ export function Home({
   const [playability, setPlayability] = useState<PlayabilitySummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // The shelves below the hero load on their own; until they answer they are neither empty nor full.
+  const [sectionsLoaded, setSectionsLoaded] = useState(false);
+  const [sectionsFailed, setSectionsFailed] = useState(false);
+  const [sectionsVersion, setSectionsVersion] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const request = { signal: controller.signal };
     void Promise.allSettled([
-      api<Scan[]>("/scans", request), api<PlatformSummary[]>("/platforms", request), api<StorageData>("/system/storage", request),
+      api<Scan[]>("/scans", request), api<StorageData>("/system/storage", request),
       api<{ items: WishlistItem[] }>("/wishlist?sort=release&page=1&pageSize=3", request), api<WishlistSummary>("/wishlist/summary", request), api<Library[]>("/libraries", request),
-      api<RecentlyPlayedGame[]>("/games/recently-played?limit=6", request),
       Promise.resolve().then(() => api<SystemMetrics>("/system/metrics", request)),
       Promise.resolve().then(() => api<PlayabilitySummary>("/system/playability", request)),
-    ]).then(([scansResult, platformsResult, storageResult, wishesResult, summaryResult, librariesResult, recentResult, metricsResult, playabilityResult]) => {
+    ]).then(([scansResult, storageResult, wishesResult, summaryResult, librariesResult, metricsResult, playabilityResult]) => {
       if (controller.signal.aborted) return;
+      setSectionsLoaded(true);
+      // Every shelf failing at once means the server is unreachable, not that the archive is empty.
+      setSectionsFailed([scansResult, storageResult, wishesResult, librariesResult].every((result) => result.status === "rejected"));
       if (scansResult.status === "fulfilled") setScans(scansResult.value);
-      if (platformsResult.status === "fulfilled") setPlatforms(platformsResult.value);
       if (storageResult.status === "fulfilled") setStorage(storageResult.value);
       if (wishesResult.status === "fulfilled") setWishlist(wishesResult.value.items);
       if (summaryResult.status === "fulfilled") setWishlistSummary(summaryResult.value);
@@ -100,6 +113,24 @@ export function Home({
         setMetrics(metricsResult.value);
       if (playabilityResult.status === "fulfilled" && typeof playabilityResult.value.ready === "number" && typeof playabilityResult.value.supported === "number")
         setPlayability(playabilityResult.value);
+    });
+    return () => controller.abort();
+  }, [status?.activeScans, sectionsVersion]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const request = { signal: controller.signal };
+    // The recent games and what can start them are asked for on their own, so play appears as soon
+    // as they answer instead of after the storage overview and every other section. The shelves under
+    // them come in the same answer, so they do not arrive later and push the page down.
+    void Promise.allSettled([
+      api<RecentlyPlayedGame[]>("/games/recently-played?limit=6", request),
+      Promise.resolve().then(() => api<{ items: Game[] }>("/games?sort=recent&page=1&pageSize=24", request)),
+      Promise.resolve().then(() => api<PlatformSummary[]>("/platforms", request)),
+    ]).then(([recentResult, addedResult, platformsResult]) => {
+      if (controller.signal.aborted) return;
+      setRecentLoaded(true);
+      if (addedResult.status === "fulfilled" && Array.isArray(addedResult.value?.items)) setRecentlyAdded(addedResult.value.items);
+      if (platformsResult.status === "fulfilled" && Array.isArray(platformsResult.value)) setPlatforms(platformsResult.value);
       if (recentResult.status === "fulfilled") {
         setRecentlyPlayed(recentResult.value);
         const ids = recentResult.value.map(({ game }) => game.id).join(",");
@@ -120,7 +151,7 @@ export function Home({
       }
     });
     return () => controller.abort();
-  }, [status?.activeScans]);
+  }, [sectionsVersion]);
   useEffect(() => { browserSessionRef.current = browserSession; }, [browserSession]);
   useEffect(() => { nativeSessionRef.current = nativeSession; }, [nativeSession]);
   useEffect(() => () => {
@@ -202,6 +233,7 @@ export function Home({
   const missingFiles = Number(status?.missingArtifacts || 0);
   const rootProblems = Math.max(Number(status?.rootsRequiringAttention || 0), staleRoots.length);
   const hashesMissing = status !== null && status.presentArtifacts > status.hashedArtifacts;
+  const unhashedFiles = status ? status.presentArtifacts - status.hashedArtifacts : 0;
   const scanRefreshDue = scanAgeDays !== null && scanAgeDays >= 14;
   const attentionItems = reviewRecords + artworkQueue + missingFiles + blockedGames;
   const needs = attentionItems > 0 || rootProblems > 0 || hashesMissing || scanRefreshDue;
@@ -210,37 +242,116 @@ export function Home({
   const noLibraries = status !== null && !status.libraries;
   const needsLabel = attentionHeadline(attentionItems + rootProblems + Number(hashesMissing) + Number(scanRefreshDue));
   const critical = Number(status?.criticalFindings || 0);
+  // Home is where a game is started. With something to resume, that comes first and the archive
+  // status becomes one compact row under it; the full archive hero stays for a library with no play
+  // history yet, where the next step really is upkeep.
+  const playPending = !recentLoaded && !noLibraries;
+  const playFirst = !noLibraries && (recentlyPlayed.length > 0 || playPending);
+  const StatusHeading = playFirst ? "h2" : "h1";
+  function recentCard({ game, state }: RecentlyPlayedGame, lead = false) {
+    const browser = browserCapabilities.get(game.id);
+    const remote = nativeCapabilities.get(game.id);
+    const playable = Boolean(browser?.available || remote?.available);
+    const restores = browser?.available ? browser.automaticRestore : remote?.automaticRestore;
+    const playLabel = restores ? "Resume" : "Play";
+    const coverPlatform = browser?.available
+      ? browser.platform
+      : remote?.available
+        ? remote.platform
+        : browser?.platform ?? remote?.platform;
+    return <article key={game.id} className={lead ? "home-play-lead" : undefined}>
+      <ArtworkPreview gameId={game.id} title={game.title} platform={coverPlatform} className="home-recent-cover" backdrop={lead} />
+      <span>
+        {/* The title is the way to the details, so the card needs no second control
+            pointing at the same place — and the name gets that room back instead of
+            being truncated to "Ludarium Ma…". */}
+        <a href={`${href("Library", "games")}&id=${game.id}`}
+          aria-label={`Open details for ${game.title}`}><b data-l10n="off">{game.title}</b></a>
+        <small><span>{state.lastPlayedAt ? lastPlayedLabel(state.lastPlayedAt) : "Played recently"}</span> · <span>{countOf(state.playCount, "session", "sessions")}</span></small>
+        {state.completionPercent !== null && <i><span style={{ width: `${Math.max(0, Math.min(100, state.completionPercent))}%` }} /></i>}
+      </span>
+      <span className="home-recent-actions">
+        {playable && <button className={lead ? "primary" : "primary compact"} disabled={launchingId === game.id} onClick={(event) => void playRecent(game, event.currentTarget)}>{launchingId === game.id ? "Starting…" : playLabel}</button>}
+      </span>
+    </article>;
+  }
+  const launchFailure = launchMessage && <p className="notice error" role="alert">{launchMessage} <a href={launchFailureId ? `${href("Library", "games")}&id=${launchFailureId}` : href("Library", "games")}>Open details</a></p>;
   return (
     <>
       {browserSession && <Overlay title={browserSession.game.title} localizeTitle={false} onClose={() => void exitBrowserPlayer()} returnFocus={launchTrigger.current}>
-        <BrowserPlayer game={browserSession.game} session={browserSession.session} onExit={() => void exitBrowserPlayer()} />
+        <Suspense fallback={<Loading />}><BrowserPlayer game={browserSession.game} session={browserSession.session} onExit={() => void exitBrowserPlayer()} /></Suspense>
       </Overlay>}
-      {nativeSession && <NativeRemotePlayer
+      {nativeSession && <Suspense fallback={<Loading />}><NativeRemotePlayer
         game={nativeSession.game}
         session={nativeSession.session}
         savestates={nativeSession.capability.supportsSavestates}
         vaultBacked={nativeSession.capability.automaticRestore}
         onExit={() => void exitNativePlayer()}
-      />}
-      <section className="home-status">
-        <video
-          className="home-status-film"
-          autoPlay
-          loop
-          muted
-          playsInline
-          preload="metadata"
-          poster="/brand/living-archive-core.webp"
-          aria-hidden="true"
-          tabIndex={-1}
-        >
-          <source src="/brand/living-archive-veo-loop.mp4" type="video/mp4" />
-        </video>
-        <span className="home-status-film-shade" aria-hidden="true" />
+      /></Suspense>}
+      {playPending && (
+        <section className="section home-play" aria-busy="true" aria-label="Loading recent games">
+          <div className="home-play-lead home-play-placeholder" aria-hidden="true"><i /><span><i /><i /></span></div>
+        </section>
+      )}
+      {playFirst && !playPending && (
+        <section className="section home-play" aria-labelledby="home-play-title">
+          <div className="section-heading">
+            <div>
+              <h1 id="home-play-title">Jump back in</h1>
+            </div>
+            {playability && playability.ready > 0 && <a href={`${href("Library", "games")}&playable=true`}>
+              {countOf(playability.ready, "game ready to play", "games ready to play")}
+            </a>}
+          </div>
+          {recentCard(recentlyPlayed[0], true)}
+          {recentlyPlayed.length > 1 && <div className="home-recent-list">
+            {recentlyPlayed.slice(1).map((entry) => recentCard(entry))}
+          </div>}
+          {launchFailure}
+        </section>
+      )}
+      {recentlyAdded.some((game) => !coverless.has(game.id)) && (
+        <section className="section home-shelf" aria-labelledby="home-added-title">
+          <div className="section-heading">
+            <h2 id="home-added-title">Recently added</h2>
+            <a href={href("Library", "games")}>Open library</a>
+          </div>
+          <ul className="home-shelf-row">
+            {recentlyAdded.filter((game) => !coverless.has(game.id)).slice(0, 12).map((game) => <li key={game.id}>
+              <a href={`${href("Library", "games")}&id=${game.id}`} aria-label={game.title}>
+                <ArtworkPreview gameId={game.id} title={game.title} className="home-shelf-cover" eager
+                  onMissing={() => setCoverless((current) => new Set(current).add(game.id))} />
+                <span data-l10n="off">{game.title}</span>
+              </a>
+            </li>)}
+          </ul>
+        </section>
+      )}
+      {platforms.length > 0 && (
+        <section className="section home-shelf" aria-labelledby="home-platforms-title">
+          <div className="section-heading">
+            <h2 id="home-platforms-title">Platforms</h2>
+            <a href={href("Library", "platforms")}>All platforms</a>
+          </div>
+          <ul className="home-platform-row">
+            {[...platforms].sort((a, b) => b.games - a.games).map((entry) => <li key={entry.platform}>
+              <a href={`${href("Library", "games")}&platform=${encodeURIComponent(entry.platform)}`}>
+                <PlatformVisual platform={entry.platform} compact />
+                <b>{platformName(entry.platform)}</b>
+                <small>{countOf(entry.games, "game", "games")}</small>
+              </a>
+            </li>)}
+          </ul>
+        </section>
+      )}
+      <section className={`home-status${playFirst ? " is-compact" : ""}`}>
         <div className="home-status-copy">
-          <p className="eyebrow">Archive status</p>
-          <h1>
-            {noLibraries
+          {/* Until the status arrives nothing is known: claiming the archive "looks good" and
+              offering a scan before then was a verdict reached without evidence. */}
+          <StatusHeading>
+            {!status
+              ? statusError ? "Archive status is unavailable" : "Checking your archive…"
+              : noLibraries
               ? "Add your first library"
               : active
                 ? "Your archive is being updated"
@@ -249,8 +360,12 @@ export function Home({
                     : needs
                     ? "Review your archive at your pace"
                     : "Your archive looks good"}
-          </h1>
-          <p>
+          </StatusHeading>
+          {!status ? (
+            statusError
+              ? <p>Ludarium could not read the latest archive status. Your libraries and catalog are unaffected.</p>
+              : <div className="home-status-skeleton skeleton-lines" role="status" aria-label="Loading archive status"><i /><i /></div>
+          ) : <p>
             {noLibraries
               ? "Point Ludarium at a folder of games. It is mounted read-only, inventoried in place, and nothing in it is ever renamed, moved or changed."
               : active
@@ -260,19 +375,23 @@ export function Home({
                 : scanAgeDays !== null && scanAgeDays >= 7
                   ? `Your libraries are online. The last scan was ${scanAgeDays} days ago.`
                   : "Your libraries are online and ready."}
-          </p>
+          </p>}
           {needs && (
             <div className="home-status-summary" aria-label={needsLabel}>
-              <span><b>{critical}</b> {critical === 1 ? "critical item" : "critical items"}</span>
-              <span><b>{reviewRecords.toLocaleString()}</b> review records</span>
-              {artworkQueue > 0 && <span><b>{artworkQueue.toLocaleString()}</b> covers to review</span>}
-              {blockedGames > 0 && <span><b>{blockedGames.toLocaleString()}</b> games missing a playable copy</span>}
-              {hashesMissing && <span><b>{status ? (status.presentArtifacts - status.hashedArtifacts).toLocaleString() : 0}</b> files without SHA-256</span>}
+              <span><b>{formatNumber(critical)}</b> {plural(critical, "critical item", "critical items")}</span>
+              <span><b>{formatNumber(reviewRecords)}</b> {plural(reviewRecords, "review record", "review records")}</span>
+              {artworkQueue > 0 && <span><b>{formatNumber(artworkQueue)}</b> {plural(artworkQueue, "cover to review", "covers to review")}</span>}
+              {blockedGames > 0 && <span><b>{formatNumber(blockedGames)}</b> {plural(blockedGames, "game missing a playable copy", "games missing a playable copy")}</span>}
+              {hashesMissing && <span><b>{formatNumber(unhashedFiles)}</b> {plural(unhashedFiles, "file without SHA-256", "files without SHA-256")}</span>}
             </div>
           )}
         </div>
-        <ArchiveScene active={!!active} needsAttention={needs} libraries={status?.libraries || 0} />
-        {noLibraries ? (
+        {!playFirst && <ArchiveScene active={!!active} needsAttention={needs} libraries={status?.libraries || 0} />}
+        {!status ? (
+          statusError
+            ? <button className="primary" onClick={refresh}><Icon name="scan" />Try again</button>
+            : <button className="primary" disabled aria-disabled="true"><Icon name="scan" />Scan libraries</button>
+        ) : noLibraries ? (
           <a className="primary button" href={href("Settings", "libraries")}>
             <Icon name="settings" />
             Add a library
@@ -304,11 +423,14 @@ export function Home({
           {message}
         </p>
       )}
+      {sectionsFailed && <div className="operation-load-warning" role="alert">
+        <span><strong>Some Home sections couldn’t be loaded.</strong> Your archive is unaffected; the status above is current.</span>
+        <button className="secondary compact" onClick={() => { setSectionsFailed(false); setSectionsVersion((value) => value + 1); }}>Try again</button>
+      </div>}
       {noLibraries && (
         <section className="section home-first-run" aria-labelledby="home-first-run-title">
           <div className="section-heading">
             <div>
-              <span className="eyebrow">GETTING STARTED</span>
               <h2 id="home-first-run-title">Three steps to a working library</h2>
               <p>Ludarium never writes to your game folders. Everything it derives lives in its own storage.</p>
             </div>
@@ -333,17 +455,17 @@ export function Home({
           </ol>
         </section>
       )}
-      <section className="metric-grid" aria-label="Archive summary">
+      <section className={`metric-grid ${status ? "" : "is-loading"}`} aria-label="Archive summary" aria-busy={!status}>
         <Metric
           label="Games"
-          value={status?.games.toLocaleString() || "—"}
-          detail={playability ? `${playability.ready.toLocaleString()} of ${playability.supported.toLocaleString()} supported games have a playable copy` : `${status?.releases || 0} stored versions`}
+          value={formatNumber(status?.games) || "—"}
+          detail={playability ? `${formatNumber(playability.ready)} of ${formatNumber(playability.supported)} supported games have a playable copy` : status ? countOf(status.releases || 0, "stored version", "stored versions") : "Counting stored versions…"}
           href={href("Library", "games")}
         />
         <Metric
           label="Storage used"
           value={status ? bytes(status.totalBytes) : "—"}
-          detail={`${status?.libraries || 0} read-only libraries`}
+          detail={status ? countOf(status.libraries || 0, "read-only library", "read-only libraries") : "Checking libraries…"}
           href={href("Library", "platforms")}
         />
         {/* The headline counted decisions while the line under it advertised critical findings, so
@@ -351,24 +473,28 @@ export function Home({
             Each number now says which queue it belongs to, as the status panel above already does. */}
         <Metric
           label="Review records"
-          value={reviewRecords.toLocaleString()}
+          value={status || metrics ? formatNumber(reviewRecords) : "—"}
           detail={
-            status?.criticalFindings
+            !status && !metrics
+              ? "Checking review records…"
+              : status?.criticalFindings
               ? `${status.criticalFindings} critical ${status.criticalFindings === 1 ? "finding" : "findings"}`
               : metrics?.review.groups
-                ? `${metrics.review.groups.toLocaleString()} grouped causes`
+                ? countOf(metrics.review.groups, "grouped cause", "grouped causes")
                 : "Prioritized inbox"
           }
           href={href("Attention", "decisions")}
         />
         <Metric
           label="Last scan"
-          value={active ? "In progress" : lastScanAt ? "Complete" : status?.catalogImportedWithoutScan ? "Imported" : "Not run"}
+          value={active ? "In progress" : lastScanAt ? "Complete" : !status ? "—" : status.catalogImportedWithoutScan ? "Imported" : "Not run"}
           detail={
-            active
-              ? `${active.itemsCompleted.toLocaleString()} files checked`
+            !status && !active
+              ? "Checking scan history…"
+              : active
+              ? countOf(active.itemsCompleted, "file checked", "files checked")
               : lastScanAt
-                ? `Finished ${new Date(lastScanAt).toLocaleDateString()}`
+                ? `Finished ${formatDate(lastScanAt)}`
                 : status?.catalogImportedWithoutScan
                   ? "Catalog data predates scan history"
                   : "Start with a quick scan"
@@ -376,55 +502,30 @@ export function Home({
           href={href("Activity", "scans")}
         />
       </section>
-      {recentlyPlayed.length > 0 && (
+      {!playFirst && recentlyPlayed.length > 0 && (
         <section className="section home-recent" aria-labelledby="home-recent-title">
           <div className="section-heading">
             <div>
-              <span className="eyebrow">JUMP BACK IN</span>
               <h2 id="home-recent-title">Recently played</h2>
               <p>Your latest sessions, with personal progress kept in Ludarium.</p>
             </div>
             <a href={href("Library", "games")}>Open library</a>
           </div>
           <div className="home-recent-list">
-            {recentlyPlayed.map(({ game, state }) => {
-              const browser = browserCapabilities.get(game.id);
-              const remote = nativeCapabilities.get(game.id);
-              const playable = Boolean(browser?.available || remote?.available);
-              const restores = browser?.available ? browser.automaticRestore : remote?.automaticRestore;
-              const playLabel = restores ? "Resume" : "Play";
-              const coverPlatform = browser?.available
-                ? browser.platform
-                : remote?.available
-                  ? remote.platform
-                  : browser?.platform ?? remote?.platform;
-              return <article key={game.id}>
-                <ArtworkPreview gameId={game.id} title={game.title} platform={coverPlatform} className="home-recent-cover" />
-                <span>
-                  {/* The title is the way to the details, so the card needs no second control
-                      pointing at the same place — and the name gets that room back instead of
-                      being truncated to "Ludarium Ma…". */}
-                  <a href={`${href("Library", "games")}&id=${game.id}`}
-                    aria-label={`Open details for ${game.title}`}><b data-l10n="off">{game.title}</b></a>
-                  <small>{state.lastPlayedAt ? lastPlayedLabel(state.lastPlayedAt) : "Played recently"} · {state.playCount} {state.playCount === 1 ? "session" : "sessions"}</small>
-                  {state.completionPercent !== null && <i><span style={{ width: `${Math.max(0, Math.min(100, state.completionPercent))}%` }} /></i>}
-                </span>
-                <span className="home-recent-actions">
-                  {playable && <button className="primary compact" disabled={launchingId === game.id} onClick={(event) => void playRecent(game, event.currentTarget)}>{launchingId === game.id ? "Starting…" : playLabel}</button>}
-                </span>
-              </article>;
-            })}
+            {recentlyPlayed.map((entry) => recentCard(entry))}
           </div>
-          {launchMessage && <p className="notice error" role="alert">{launchMessage} <a href={launchFailureId ? `${href("Library", "games")}&id=${launchFailureId}` : href("Library", "games")}>Open details</a></p>}
+          {launchFailure}
         </section>
       )}
       <section className="home-columns">
         <div className="section">
           <div className="section-heading">
             <div>
-              <h2>{needs ? "What needs your attention" : "Nothing urgent"}</h2>
+              <h2>{needs || !status ? "What needs your attention" : "Nothing urgent"}</h2>
               <p>
-                {needs
+                {!status
+                  ? "Checking what needs you…"
+                  : needs
                   ? "Start with decisions that have the biggest effect on your archive."
                   : "Unknown files stay visible without being treated as damage."}
               </p>
@@ -435,28 +536,47 @@ export function Home({
             {status?.missingArtifacts ? (
               <Row
                 title="Files no longer found"
-                detail={`${status.missingArtifacts} files were present before`}
+                detail={`${countOf(status.missingArtifacts, "file was", "files were")} present before`}
                 tone="warn"
+                href={href("Attention", "incomplete")}
               />
             ) : null}
             {reviewRecords ? (
               <Row
                 title={reviewRecords === 1 ? "One review record is waiting" : "Review records are waiting"}
-                detail={`${reviewRecords.toLocaleString()} records are consolidated into ${metrics?.review.groups?.toLocaleString() ?? "prioritized"} grouped causes`}
+                detail={metrics?.review.groups
+                  ? `${countOf(reviewRecords, "review record", "review records")} in ${countOf(metrics.review.groups, "grouped cause", "grouped causes")}`
+                  : `${countOf(reviewRecords, "review record", "review records")} waiting in Attention`}
                 tone="info"
+                href={href("Attention", "decisions")}
               />
-            ) : (
+            ) : status ? (
               <Row
                 title="No decisions waiting"
                 detail="Ludarium has no unresolved operator decisions"
                 tone="good"
+                href={href("Attention", "decisions")}
               />
-            )}
-            {artworkQueue > 0 && <Row title="Cover artwork needs review" detail={`${artworkQueue.toLocaleString()} selected covers need a quality decision`} tone="info" />}
-            {blockedGames > 0 && <Row title="Games need a playable source" detail={`${blockedGames.toLocaleString()} of ${playability?.supported.toLocaleString()} supported games do not have one present, accepted source file`} tone="warn" />}
-            {hashesMissing && <Row title="Integrity baseline is incomplete" detail={`${(status!.presentArtifacts - status!.hashedArtifacts).toLocaleString()} present files do not have a SHA-256 identity yet`} tone="warn" />}
-            {rootProblems > 0 && <Row title="A source needs verification" detail={`${rootProblems.toLocaleString()} read-only ${rootProblems === 1 ? "source is" : "sources are"} empty, offline or awaiting a safety check`} tone="warn" />}
+            ) : null}
+            {artworkQueue > 0 && <Row title="Cover artwork needs review" detail={`${countOf(artworkQueue, "selected cover needs", "selected covers need")} a quality decision`} tone="info" href={href("Settings", "artwork")} />}
+            {blockedGames > 0 && <Row title="Games need a playable source" detail={`${formatNumber(blockedGames)} of ${formatNumber(playability?.supported)} supported games do not have one present, accepted source file`} tone="warn" href={href("Settings", "repair")} />}
+            {hashesMissing && <Row title="Integrity baseline is incomplete" detail={`${countOf(unhashedFiles, "present file does", "present files do")} not have a SHA-256 identity yet`} tone="warn" href={href("Activity", "scans")} />}
+            {rootProblems > 0 && <Row title="A source needs verification" detail={`${formatNumber(rootProblems)} read-only ${rootProblems === 1 ? "source is" : "sources are"} empty, offline or awaiting a safety check`} tone="warn" href={href("Settings", "libraries")} />}
+            {!status && <div className="calm-row-skeleton skeleton-lines" role="status" aria-label="Loading attention summary"><i /><i /><i /></div>}
           </div>
+          {status && (status.confidencePercent != null || status.unknownArtifacts > 0 || status.duplicateBytes > 0) && (
+            <div className="home-evidence-strip" aria-label="Archive evidence">
+              {status.confidencePercent != null && <a href={href("Library", "files")}>
+                <small>Verified content</small><b>{`${formatNumber(Math.round(status.confidencePercent * 10) / 10)}%`}</b>
+              </a>}
+              <a href={href("Attention", "unknown")}>
+                <small>Unknown content</small><b>{countOf(status.unknownArtifacts || 0, "file", "files")}</b>
+              </a>
+              <a href={href("Attention", "duplicates")}>
+                <small>Duplicate storage</small><b>{status.duplicateBytes ? bytes(status.duplicateBytes) : "None found"}</b>
+              </a>
+            </div>
+          )}
         </div>
         <div className="section home-atlas-section">
           <div className="section-heading">
@@ -466,22 +586,21 @@ export function Home({
             </div>
             <a href={href("Library", "platforms")}>Open platform overview</a>
           </div>
-          <ArchiveAtlas platforms={platforms} storage={storage} />
+          {sectionsLoaded ? <ArchiveAtlas platforms={platforms} storage={storage} /> : <Skeleton variant="cards" count={2} label="Loading collection overview…" />}
         </div>
       </section>
       <section className="section home-wishlist" aria-labelledby="home-wishlist-title">
         <div className="section-heading">
           <div>
-            <span className="eyebrow">NEXT TO PLAY</span>
             <h2 id="home-wishlist-title">Your wishlist</h2>
             <p>{wishlistSummary?.upcoming ? `${wishlistSummary.upcoming} upcoming ${wishlistSummary.upcoming === 1 ? "release" : "releases"}` : "Keep future games, editions and price targets in one place."}</p>
           </div>
           <a href={href("Wishlist", "all")}>Open wishlist</a>
         </div>
-        {wishlist.length ? <div className="home-wishlist-list">
+        {!sectionsLoaded ? <div className="skeleton-lines" role="status"><span className="visually-hidden">Loading wishlist…</span><i /><i /></div> : wishlist.length ? <div className="home-wishlist-list">
           {wishlist.map((item) => <a href={href("Wishlist", "all")} key={item.id}>
             <span aria-hidden="true">♥</span>
-            <span><b data-l10n="off">{item.title}</b><small data-l10n="off">{[platformName(item.platform), item.releaseDate ? new Date(item.releaseDate).toLocaleDateString() : null].filter(Boolean).join(" · ")}</small></span>
+            <span><b data-l10n="off">{item.title}</b><small data-l10n="off">{[platformName(item.platform), item.releaseDate ? formatDate(item.releaseDate) : null].filter(Boolean).join(" · ")}</small></span>
             <em>{item.priority}</em>
           </a>)}
         </div> : <div className="home-wishlist-empty"><span aria-hidden="true">♡</span><p><b>Nothing saved yet</b><small>Add a game manually or from your library details.</small></p><a className="secondary button" href={href("Wishlist", "all")}>Start a wishlist</a></div>}
@@ -536,19 +655,22 @@ function Row({
   title,
   detail,
   tone,
+  href: url,
 }: {
   title: string;
   detail: string;
   tone: string;
+  /** The filtered view that shows exactly these items. */
+  href: string;
 }) {
   return (
-    <div className="calm-row">
-      <i className={tone} />
+    <a className="calm-row" href={url}>
+      <i className={tone} aria-hidden="true" />
       <span>
         <b>{title}</b>
         <small>{detail}</small>
       </span>
       <span aria-hidden="true">›</span>
-    </div>
+    </a>
   );
 }

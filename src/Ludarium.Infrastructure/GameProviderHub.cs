@@ -108,7 +108,9 @@ public sealed class GameProviderHub(
                         if (!AllowedArtworkUri(candidate, out var uri)) continue;
                         try
                         {
-                            using var response = await ArtworkClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                            // A redirect must stay on the provider's own artwork hosts.
+                            using var response = await OutboundHttp.SendAsync(ArtworkClient, uri,
+                                hop => AllowedArtworkUri(candidate with { Url = hop.AbsoluteUri }, out _), cancellationToken);
                             response.EnsureSuccessStatusCode();
                             if (response.Content.Headers.ContentLength is > GameArtworkStore.MaximumBytes) continue;
                             await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -194,9 +196,10 @@ public sealed class GameProviderHub(
         _ => "provider request could not be completed"
     };
 
-    private static bool AllowedArtworkUri(ProviderArtworkCandidate candidate, out Uri uri)
+    internal static bool AllowedArtworkUri(ProviderArtworkCandidate candidate, out Uri uri)
     {
-        if (!Uri.TryCreate(candidate.Url, UriKind.Absolute, out uri!) || uri.Scheme != Uri.UriSchemeHttps) return false;
+        if (!Uri.TryCreate(candidate.Url, UriKind.Absolute, out uri!) || uri.Scheme != Uri.UriSchemeHttps ||
+            !string.IsNullOrEmpty(uri.UserInfo)) return false;
         var allowed = candidate.Provider.ToLowerInvariant() switch
         {
             "igdb" => uri.Host.Equals("images.igdb.com", StringComparison.OrdinalIgnoreCase),
@@ -212,15 +215,7 @@ public sealed class GameProviderHub(
         host.Equals(expected, StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith('.' + expected, StringComparison.OrdinalIgnoreCase);
 
-    private static HttpClient CreateArtworkClient()
-    {
-        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-        {
-            Timeout = TimeSpan.FromSeconds(20)
-        };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd(ReleaseIdentity.UserAgent);
-        return client;
-    }
+    private static HttpClient CreateArtworkClient() => OutboundHttp.CreateClient(TimeSpan.FromSeconds(20));
 
     internal static Guid DeterministicGuid(string value) => new(SHA256.HashData(Encoding.UTF8.GetBytes(value))[..16]);
 }

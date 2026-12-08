@@ -2,7 +2,7 @@
 
 ## Supported code
 
-Security fixes target the current `master` release-candidate line.
+Security fixes target the current `main` release-candidate line.
 
 ## Reporting vulnerabilities
 

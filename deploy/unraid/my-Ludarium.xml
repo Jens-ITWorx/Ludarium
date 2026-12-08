@@ -1,15 +1,15 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Ludarium</Name>
-  <Repository>ludarium/ludarium:0.4.19-rc.8</Repository>
+  <Repository>ludarium/ludarium:0.4.47-rc.1</Repository>
   <Network>ludarium_default</Network>
   <Shell/>
   <Privileged>false</Privileged>
   <Overview>Premium read-only game-library inventory, classification, metadata and integrity management for Unraid.</Overview>
   <Category>MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:1230]/</WebUI>
-  <Icon>/boot/config/plugins/dockerMan/images/Ludarium-icon.svg</Icon>
-  <ExtraParams>--read-only --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --cap-add=KILL --cap-add=SETGID --cap-add=SETUID --security-opt=no-new-privileges --tmpfs=/tmp --tmpfs=/var/run/postgresql</ExtraParams>
+  <Icon>/boot/config/plugins/dockerMan/images/Ludarium-icon.png</Icon>
+  <ExtraParams>--read-only --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --cap-add=KILL --cap-add=SETGID --cap-add=SETUID --security-opt=no-new-privileges --tmpfs=/tmp --tmpfs=/var/run/postgresql --stop-timeout=90 --memory=3g --cpus=2 --pids-limit=512 --shm-size=256m --log-opt max-size=10m --log-opt max-file=5</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DonateText/>

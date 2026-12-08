@@ -2,10 +2,10 @@
 set -eu
 
 repo="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-image="${1:-${SWITCH_IMAGE:-ludarium/eden-controller:0.4.9-rc.1}}"
+image="${1:-${SWITCH_IMAGE:-ludarium/eden-controller:0.4.10-rc.1}}"
 container="${2:-${SWITCH_CONTAINER_NAME:-Ludarium-Switch}}"
 evidence="${3:?set an evidence directory below /mnt/user/appdata/ludarium-candidate or /tmp}"
-vex="$repo/deploy/security/eden-controller-0.4.9.openvex.json"
+vex="$repo/deploy/security/eden-controller-0.4.10.openvex.json"
 cache="${LUDARIUM_RELEASE_TOOL_CACHE:-/mnt/user/appdata/ludarium-candidate/release-tools}"
 
 case "$evidence" in

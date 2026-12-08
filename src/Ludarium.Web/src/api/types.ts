@@ -305,7 +305,20 @@ export type HealthData = {
   missing: number;
   incompleteBundles: number;
   recentFindings: Finding[];
+  worker?: { state: "Starting" | "Idle" | "Working" | "Stalled"; activity: string; lastProgressAt: string | null } | null;
+  disk?: DiskSpaceStatus | null;
 };
+export type DiskVolumeStatus = { name: string; state: "Ok" | "Low" | "Critical" | "Unknown"; freeBytes: number | null; totalBytes: number | null };
+export type InstalledEmulator = { key: string; name: string; version: string; source: string; platforms: string[]; sidecar: boolean; available: boolean };
+export type EmulatorUpdateRequest = { state: "requested" | "working" | "opened" | "up-to-date" | "failed"; pullRequest: string | null; message: string | null; at: string | null };
+export type EmulatorUpdate = { latest: string | null; updateAvailable: boolean; error: string | null; request: EmulatorUpdateRequest | null };
+export type EmulatorUpdateOverview = { configured: boolean; checked: boolean; pullRequests: boolean; checkedAt: string | null; components: Record<string, EmulatorUpdate> };
+export type EmulatorValues = Record<string, string>;
+export type EmulatorOption = { key: string; label: string; help: string; values: { value: string; label: string }[] };
+export type EmulatorPlatformSettings = { platform: string; emulator: string; configurable: boolean; values: EmulatorValues; version: number };
+export type EmulatorSettingsOverview = { options: EmulatorOption[]; platforms: EmulatorPlatformSettings[] };
+export type GameEmulatorSettings = { gameId: string; platform: string | null; configurable: boolean; values: EmulatorValues; inherited: EmulatorValues; version: number };
+export type DiskSpaceStatus = { state: "Ok" | "Low" | "Critical" | "Unknown"; volumes: DiskVolumeStatus[] };
 export type Scan = {
   id: string;
   libraryId: string;
@@ -395,8 +408,77 @@ export type OperationalSettings = {
   exportRetentionDays: number;
   defaultPageSize: number;
   defaultScanMode: string;
+  backupIntervalHours: number;
+  backupRetentionCount: number;
+  hashBacklogEnabled: boolean;
+  hashRateMegabytesPerSecond: number;
+  maintenanceWindowStartHour: number;
+  maintenanceWindowEndHour: number;
+  nightlyScanEnabled: boolean;
   version: number;
   updatedAt: string;
+};
+export type CatalogHealth = {
+  state: "Healthy" | "Degraded" | "Offline" | "NotConfigured";
+  providers: { id: string; name: string; configured: boolean; state: string; lastSuccessfulSyncAt: string | null; expiresAt: string | null; expired: boolean; message: string | null }[];
+  catalogs: { name: string; format: string; version: string; entries: number; importedAt: string; ageDays: number }[];
+  issues: string[];
+};
+export type DuplicateGameGroup = {
+  titleKey: string;
+  title: string;
+  suggestedSurvivorId: string;
+  games: { id: string; title: string; origin: string; version: number; artifacts: number; platforms: string[]; manualClaims: number; onWishlist: boolean; hasUserState: boolean; operatorArtwork: number }[];
+};
+export type GameMergePreview = {
+  survivorId: string;
+  mergedIds: string[];
+  title: string;
+  artifacts: number;
+  releases: number;
+  claims: number;
+  artwork: number;
+  saveData: number;
+  conflicts: string[];
+  notes: string[];
+};
+export type GameMergeSummary = {
+  id: string;
+  survivorId: string;
+  mergedIds: string[];
+  title: string;
+  actor: string;
+  createdAt: string;
+  undoneAt: string | null;
+};
+export type ReviewGroupPreview = {
+  reviews: number;
+  artifacts: number;
+  bytes: number;
+  libraries: string[];
+  platforms: string[];
+  samplePaths: string[];
+  alreadyResolved: number;
+};
+export type ReviewOperationSummary = {
+  id: string;
+  resolution: string;
+  actor: string;
+  createdAt: string;
+  undoneAt: string | null;
+  bulkAction: string | null;
+  scopePattern: string | null;
+  reviews: number;
+};
+export type HashBacklogStatus = {
+  files: number;
+  bytes: number;
+  job: { id: string; state: string; itemsCompleted: number; itemsTotal: number | null; updatedAt: string } | null;
+};
+export type BackupInventory = {
+  enabled: boolean;
+  directory: string | null;
+  items: { name: string; size: number; createdAt: string; sha256: string | null }[];
 };
 export type Capabilities = {
   offlineCore: boolean;
@@ -441,3 +523,10 @@ export type Page<T> = {
   pageNumber: number;
   pageSize: number;
 };
+
+/** ADR 0101 phase 1: the ROM organisation proposal. Read-only; nothing moves. */
+export type RomMove = { artifactId: string; libraryId: string; from: string; to: string; platform: string; gameId: string; title: string; reason: string };
+export type RomReviewFile = { artifactId: string; path: string };
+export type RomReview = { libraryId: string; platform: string | null; folder: string; gameId: string | null; title: string | null; reason: string; fileCount: number; files: RomReviewFile[] };
+export type RomPlatformSummary = { libraryId: string; platform: string; consoleFolder: string; files: number; moves: number; review: number };
+export type RomOrganisationPlan = { digest: string; generatedAt: string; moves: RomMove[]; review: RomReview[]; summary: RomPlatformSummary[] };

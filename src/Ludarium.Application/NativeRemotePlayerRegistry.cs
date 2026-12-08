@@ -60,6 +60,20 @@ public static class NativeRemotePlayerRegistry
         MaximumSessions: 2,
         RequiresFixtureDigest: false);
 
+    /// <summary>Nintendo Switch 2 through the isolated Eglantine runtime (ADR 0099).</summary>
+    public static readonly NativeRemotePlayer Switch2 = new(
+        Key: "switch2",
+        Emulator: "Eglantine",
+        ProxyHost: "eden2",
+        ControlHost: "eden2",
+        DefaultPublicPort: 1266,
+        Platforms: ["switch2"],
+        Extensions: Set(".xci", ".nsp", ".nup"),
+        Actions: Set("pause-resume", "fullscreen", "stop"),
+        SaveMode: "native-persistent",
+        MaximumSessions: 1,
+        RequiresFixtureDigest: false);
+
     /// <summary>GameCube and Wii through the isolated Dolphin runtime.</summary>
     public static readonly NativeRemotePlayer Dolphin = new(
         Key: "dolphin",
@@ -74,7 +88,7 @@ public static class NativeRemotePlayerRegistry
         MaximumSessions: 1,
         RequiresFixtureDigest: true);
 
-    public static IReadOnlyList<NativeRemotePlayer> All { get; } = [Switch, Dolphin];
+    public static IReadOnlyList<NativeRemotePlayer> All { get; } = [Switch, Switch2, Dolphin];
 
     /// <summary>Every platform served by a native remote player rather than by browser play.</summary>
     public static IReadOnlySet<string> Platforms { get; } =

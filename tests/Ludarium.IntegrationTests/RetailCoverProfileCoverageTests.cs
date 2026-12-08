@@ -16,7 +16,7 @@ public sealed class RetailCoverProfileCoverageTests
             .Order(StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(68, canonical.Length);
+        Assert.Equal(69, canonical.Length);
         Assert.Equal(canonical.Length, canonical.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(canonical, profiles);
     }

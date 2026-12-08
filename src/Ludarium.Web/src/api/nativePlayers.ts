@@ -14,6 +14,7 @@ import { api } from "./client";
  */
 export const nativePlayers = [
   { key: "switch", emulator: "Eden", platforms: ["switch"] },
+  { key: "switch2", emulator: "Eglantine", platforms: ["switch2"] },
   { key: "dolphin", emulator: "Dolphin", platforms: ["gamecube", "wii"] },
 ] as const;
 
@@ -70,6 +71,29 @@ export const restoreSaveData = (key: string, gameId: string, revisionId?: string
 
 export const playerStatus = (players: RemotePlayers | null, key: string) => players?.[key];
 
-/** A readable label for a capability state, used wherever a blocked game explains itself. */
+const stateLabels: Record<string, string> = {
+  Available: "Ready to play",
+  Disabled: "Playback is turned off",
+  UnsupportedPlatform: "No player for this platform",
+  UnsupportedFormat: "This file format can’t be played here",
+  MissingRom: "No playable file found",
+  MissingGame: "No playable file found",
+  MissingBaseGame: "The base game is missing",
+  MissingCore: "The player component is missing",
+  MissingKeys: "Console keys are needed",
+  EmulatorUnavailable: "The player is offline",
+  RuntimeUnavailable: "The player is offline",
+  SourceNotReadOnly: "The source must be read-only",
+  AmbiguousMapping: "More than one file could be the game",
+  CapacityReached: "Every player slot is in use",
+  Expired: "The session expired",
+  Cancelled: "The session was cancelled",
+  Failed: "The game could not start",
+};
+
+/**
+ * A readable label for a capability state, used wherever a blocked game explains itself. The API's
+ * state names are engineering vocabulary ("UnsupportedPlatform"); the person needs the reason.
+ */
 export const describeState = (state: string | null | undefined) =>
-  (state ?? "").replace(/([a-z])([A-Z])/g, "$1 $2");
+  state ? stateLabels[state] ?? state.replace(/([a-z])([A-Z])/g, "$1 $2") : "";

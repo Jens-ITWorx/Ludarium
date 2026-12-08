@@ -9,9 +9,18 @@ using NpgsqlTypes;
 namespace Ludarium.Infrastructure;
 
 public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudariumStore, ICatalogStore,
-    ILibraryExperienceStore, IGameDataVaultStore, IBrowserPlayStore, IFirmwareStore
+    ILibraryExperienceStore, IGameDataVaultStore, IBrowserPlayStore, IFirmwareStore, IEmulatorSettingsStore
 {
-    public const int CurrentSchemaVersion = 27;
+    public const int CurrentSchemaVersion = 31;
+
+    /// <summary>
+    /// The oldest schema version whose application code can still run against the schema this code
+    /// produces. Raise it to <see cref="CurrentSchemaVersion"/> whenever a migration is not purely
+    /// additive (renamed or dropped columns, changed JSON shapes, rewritten data). Migration 28 only
+    /// adds indexes, migration 29 only adds the game-merge history table and migration 30 only adds the
+    /// emulator settings tables, so code built for schema 27 remains compatible and a rollback stays ready.
+    /// </summary>
+    public const int MinimumCompatibleSchemaVersion = 27;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task InitializeAsync(CancellationToken ct)
@@ -50,16 +59,30 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         CREATE TABLE IF NOT EXISTS match_candidates(id uuid PRIMARY KEY, artifact_id uuid NOT NULL, catalog_entry_id uuid NOT NULL, state text NOT NULL, data jsonb NOT NULL, created_at timestamptz NOT NULL, UNIQUE(artifact_id,catalog_entry_id));
         CREATE TABLE IF NOT EXISTS jobs(id uuid PRIMARY KEY, kind text NOT NULL, state text NOT NULL, payload jsonb NOT NULL, priority int NOT NULL DEFAULT 0, lease_owner text, lease_until timestamptz, attempts int NOT NULL DEFAULT 0, scheduled_at timestamptz NOT NULL DEFAULT now());
         CREATE INDEX IF NOT EXISTS ix_jobs_runnable ON jobs(priority DESC, scheduled_at) WHERE state IN ('Queued','Leased');
-        INSERT INTO schema_versions VALUES (2, now()) ON CONFLICT DO NOTHING;
-        WITH ranked AS (
-            SELECT id,row_number() OVER (PARTITION BY coalesce((data->>'payloadJson')::jsonb->>'id',(data->>'payloadJson')::jsonb->>'Id',id::text) ORDER BY updated_at DESC,id) AS position
-            FROM review_items WHERE data->>'reason'='Unknown content'
-        ) DELETE FROM review_items WHERE id IN (SELECT id FROM ranked WHERE position>1);
-        INSERT INTO schema_versions VALUES (3, now()) ON CONFLICT DO NOTHING;
-        WITH ranked AS (
-            SELECT id,row_number() OVER (PARTITION BY artifact_id,data->>'kind',data->>'value',data->>'source',data->>'sourceVersion' ORDER BY created_at,id) AS position
-            FROM artifact_evidence
-        ) DELETE FROM artifact_evidence WHERE id IN (SELECT id FROM ranked WHERE position>1);
+        -- Migrations 2 and 3 are one-time whole-table dedupes. They used to run unguarded on every
+        -- startup, scanning all review items and all evidence each boot; the guard keeps them one-shot.
+        DO $migration$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM schema_versions WHERE version=2) THEN
+                WITH ranked AS (
+                    SELECT id,row_number() OVER (PARTITION BY coalesce((data->>'payloadJson')::jsonb->>'id',(data->>'payloadJson')::jsonb->>'Id',id::text) ORDER BY updated_at DESC,id) AS position
+                    FROM review_items WHERE data->>'reason'='Unknown content'
+                ) DELETE FROM review_items WHERE id IN (SELECT id FROM ranked WHERE position>1);
+                INSERT INTO schema_versions VALUES (2, now());
+            END IF;
+        END
+        $migration$;
+        DO $migration$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM schema_versions WHERE version=3) THEN
+                WITH ranked AS (
+                    SELECT id,row_number() OVER (PARTITION BY artifact_id,data->>'kind',data->>'value',data->>'source',data->>'sourceVersion' ORDER BY created_at,id) AS position
+                    FROM artifact_evidence
+                ) DELETE FROM artifact_evidence WHERE id IN (SELECT id FROM ranked WHERE position>1);
+                INSERT INTO schema_versions VALUES (3, now());
+            END IF;
+        END
+        $migration$;
         INSERT INTO schema_versions VALUES (4, now()) ON CONFLICT DO NOTHING;
         CREATE EXTENSION IF NOT EXISTS pg_trgm;
         CREATE INDEX IF NOT EXISTS ix_artifacts_path_trgm ON artifacts USING gin(relative_path gin_trgm_ops);
@@ -401,10 +424,58 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             END IF;
         END
         $migration$;
+        -- Indexes for hot lookups that previously scanned whole tables: the evidence dedupe in
+        -- UpsertArtifactAsync/MarkArtifactIgnoredAsync and artifact details (evidence, archive members,
+        -- findings and bundle membership). The evidence index stops at the short kind column: values
+        -- come from scanned files (MSI properties, summaries) and can exceed the B-tree row limit, which
+        -- would make an ordinary scan fail on insert.
+        CREATE INDEX IF NOT EXISTS ix_artifact_evidence_artifact ON artifact_evidence(artifact_id,(data->>'kind'));
+        CREATE INDEX IF NOT EXISTS ix_archive_members_artifact ON archive_members(artifact_id,sequence);
+        CREATE INDEX IF NOT EXISTS ix_findings_artifact ON findings((data->>'artifactId'));
+        CREATE INDEX IF NOT EXISTS ix_bundles_members ON bundles USING gin((data->'members') jsonb_path_ops);
+        -- The scan worker polls for the oldest runnable scan (ScanRuns.RunnableStates) while idle.
+        CREATE INDEX IF NOT EXISTS ix_scan_runs_runnable ON scan_runs(created_at) WHERE data->>'state' IN ('0','1','2','3','5');
+        INSERT INTO schema_versions VALUES (28, now()) ON CONFLICT DO NOTHING;
+        -- Game merges with the exact before and after state of every row they touched (ADR 0084).
+        CREATE TABLE IF NOT EXISTS game_merges(id uuid PRIMARY KEY, data jsonb NOT NULL, undone_at timestamptz, created_at timestamptz NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_game_merges_created ON game_merges(created_at DESC);
+        INSERT INTO schema_versions VALUES (29, now()) ON CONFLICT DO NOTHING;
+        -- Emulator settings per platform and per game (ADR 0089).
+        CREATE TABLE IF NOT EXISTS emulator_platform_settings(platform text PRIMARY KEY, version bigint NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL);
+        CREATE TABLE IF NOT EXISTS emulator_game_settings(game_id uuid PRIMARY KEY, version bigint NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL);
+        INSERT INTO schema_versions VALUES (30, now()) ON CONFLICT DO NOTHING;
+        -- The administrator's password hash and signed-in sessions (ADR 0093). Additive: an older release ignores both.
+        CREATE TABLE IF NOT EXISTS admin_credentials(id int PRIMARY KEY CHECK (id = 1), password_hash text NOT NULL, updated_at timestamptz NOT NULL);
+        CREATE TABLE IF NOT EXISTS admin_sessions(id uuid PRIMARY KEY, token_hash text NOT NULL UNIQUE, created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, remembered boolean NOT NULL);
+        INSERT INTO schema_versions VALUES (31, now()) ON CONFLICT DO NOTHING;
         """;
         await using var command = dataSource.CreateCommand(sql);
         await command.ExecuteNonQueryAsync(ct);
+        await RecordSchemaCompatibilityAsync(ct);
         await SeedBuiltInPlatformsAsync(ct);
+    }
+
+    // The newest code that touched the database records the oldest code that may still run against
+    // it, so a rolled-back image can tell an additive newer schema from an incompatible one. Older
+    // code never lowers the marker written by newer code.
+    private async Task RecordSchemaCompatibilityAsync(CancellationToken ct)
+    {
+        await using var batch = dataSource.CreateBatch();
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("""
+            CREATE TABLE IF NOT EXISTS schema_compatibility(id int PRIMARY KEY CHECK (id=1), schema_version int NOT NULL,
+                minimum_compatible_version int NOT NULL, updated_at timestamptz NOT NULL)
+            """));
+        var upsert = new NpgsqlBatchCommand("""
+            INSERT INTO schema_compatibility(id,schema_version,minimum_compatible_version,updated_at)
+            SELECT 1,$1,$2,now() WHERE $1 >= (SELECT coalesce(max(version),0) FROM schema_versions)
+            ON CONFLICT (id) DO UPDATE SET schema_version=EXCLUDED.schema_version,
+                minimum_compatible_version=EXCLUDED.minimum_compatible_version, updated_at=EXCLUDED.updated_at
+            WHERE schema_compatibility.schema_version <= EXCLUDED.schema_version
+            """);
+        upsert.Parameters.AddWithValue(CurrentSchemaVersion);
+        upsert.Parameters.AddWithValue(MinimumCompatibleSchemaVersion);
+        batch.BatchCommands.Add(upsert);
+        await batch.ExecuteNonQueryAsync(ct);
     }
 
     public async Task<int> GetSchemaVersionAsync(CancellationToken ct)
@@ -412,6 +483,25 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         await using var command = dataSource.CreateCommand("SELECT max(version) FROM schema_versions");
         var value = await command.ExecuteScalarAsync(ct);
         return value is null or DBNull ? 0 : Convert.ToInt32(value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Reads the applied schema version and, when newer code recorded one, the oldest schema version
+    /// whose code may still run against it. Used by readiness so a rollback is judged precisely.
+    /// </summary>
+    public async Task<SchemaCompatibilityState> GetSchemaCompatibilityAsync(CancellationToken ct)
+    {
+        // A marker written for a different version than the one applied is stale and is ignored.
+        await using var command = dataSource.CreateCommand("""
+            SELECT v.version, c.minimum_compatible_version
+            FROM (SELECT coalesce(max(version),0) AS version FROM schema_versions) v
+            LEFT JOIN schema_compatibility c ON c.id=1 AND c.schema_version=v.version
+            """);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        var version = reader.GetInt32(0);
+        int? minimum = reader.IsDBNull(1) ? null : reader.GetInt32(1);
+        return new SchemaCompatibilityState(version, minimum);
     }
 
     public Task<IReadOnlyList<LibraryRoot>> ListLibrariesAsync(CancellationToken ct) => ListJsonAsync<LibraryRoot>("SELECT data FROM library_roots ORDER BY name", ct);
@@ -460,8 +550,55 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         return scan;
     }
     public Task<IReadOnlyList<ScanRun>> ListScansAsync(CancellationToken ct) => ListJsonAsync<ScanRun>("SELECT data FROM scan_runs ORDER BY created_at DESC LIMIT 100", ct);
+    public Task<ScanRun?> GetNextRunnableScanAsync(CancellationToken ct) => SingleJsonAsync<ScanRun>(
+        $"SELECT data FROM scan_runs WHERE data->>'state' IN ({ScanRuns.RunnableStateSqlList}) ORDER BY created_at,id LIMIT 1", ct);
     public Task<ScanRun?> GetScanAsync(Guid id, CancellationToken ct) => SingleJsonAsync<ScanRun>("SELECT data FROM scan_runs WHERE id=$1", id, ct);
     public async Task UpdateScanAsync(ScanRun scan, CancellationToken ct) => await ExecuteAsync("UPDATE scan_runs SET data=$2 WHERE id=$1", ct, scan.Id, Json(scan));
+    public async Task<ScanControlResult> ControlScanAsync(Guid scanId, ScanControl control, CancellationToken ct)
+    {
+        // The state guard and the write are one statement: an API request racing the worker can
+        // never pause, resume or cancel a scan that completed, failed or was cancelled meanwhile.
+        var (state, stage) = ScanRuns.Target(control);
+        await using var command = dataSource.CreateCommand($"""
+            UPDATE scan_runs SET data=data || jsonb_build_object(
+                'state',$2::int,'stage',$3::text,
+                'cancellationRequested',$4::boolean OR coalesce((data->>'cancellationRequested')::boolean,false))
+            WHERE id=$1 AND data->>'state' IN ({ScanRuns.AllowedSourceStateSqlList(control)}) RETURNING data
+            """);
+        command.Parameters.AddWithValue(scanId);
+        command.Parameters.AddWithValue((int)state);
+        command.Parameters.Add(new NpgsqlParameter { Value = stage, NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.AddWithValue(control == ScanControl.Cancel);
+        if (await command.ExecuteScalarAsync(ct) is string json) return new(ScanControlOutcome.Applied, Deserialize<ScanRun>(json));
+        return await GetScanAsync(scanId, ct) is { } current
+            ? new(ScanControlOutcome.NotAllowed, current)
+            : new(ScanControlOutcome.NotFound, null);
+    }
+    public async Task<ScanRun?> UpdateScanProgressAsync(ScanRun progress, CancellationToken ct)
+    {
+        // One atomic statement both checkpoints the worker's counters and reads back the control
+        // fields, so a pause or cancel written by the API in between is never overwritten.
+        await using var command = dataSource.CreateCommand("""
+            UPDATE scan_runs SET data=data || jsonb_build_object(
+                'itemsCompleted',$2::bigint,'bytesCompleted',$3::bigint,'checkpoint',$4::text,
+                'newItems',$5::bigint,'changedItems',$6::bigint,'movedItems',$7::bigint,'deletedItems',$8::bigint,
+                'stage',CASE WHEN data->>'state' IN ('4','5') OR coalesce((data->>'cancellationRequested')::boolean,false)
+                    THEN data->>'stage' ELSE $9::text END,
+                'startedAt',coalesce(data->'startedAt',to_jsonb($10::timestamptz)))
+            WHERE id=$1 RETURNING data
+            """);
+        command.Parameters.AddWithValue(progress.Id);
+        command.Parameters.AddWithValue(progress.ItemsCompleted);
+        command.Parameters.AddWithValue(progress.BytesCompleted);
+        command.Parameters.Add(new NpgsqlParameter { Value = DbValue(progress.Checkpoint), NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.AddWithValue(progress.NewItems);
+        command.Parameters.AddWithValue(progress.ChangedItems);
+        command.Parameters.AddWithValue(progress.MovedItems);
+        command.Parameters.AddWithValue(progress.DeletedItems);
+        command.Parameters.Add(new NpgsqlParameter { Value = progress.Stage, NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.Add(new NpgsqlParameter { Value = DbValue(progress.StartedAt), NpgsqlDbType = NpgsqlDbType.TimestampTz });
+        return await command.ExecuteScalarAsync(ct) is string json ? Deserialize<ScanRun>(json) : null;
+    }
 
     public async Task UpsertArtifactAsync(Artifact artifact, ContentBlob? content, IReadOnlyList<Evidence> evidence, CancellationToken ct)
     {
@@ -523,9 +660,52 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         await transaction.CommitAsync(ct);
     }
     public Task<Artifact?> FindByHashAsync(Guid libraryId, long size, string sha256, CancellationToken ct) => SingleJsonAsync<Artifact>("SELECT data FROM artifacts WHERE library_id=$1 AND size=$2 AND sha256=$3 LIMIT 1", ct, libraryId, size, sha256);
+    private const string UnhashedArtifacts = "FROM artifacts a JOIN library_roots l ON l.id=a.library_id WHERE a.sha256 IS NULL AND a.data->>'state'='0' AND l.data->>'enabled'='true'";
+    public Task<IReadOnlyList<Artifact>> ListUnhashedArtifactsAsync(Guid after, int limit, CancellationToken ct) =>
+        ListJsonAsync<Artifact>($"SELECT a.data {UnhashedArtifacts} AND a.id>$1 ORDER BY a.id LIMIT $2", ct, after, Math.Clamp(limit, 1, 1000));
+    public async Task<RetentionResult> ApplyRetentionAsync(DateTimeOffset reviewCutoff, DateTimeOffset auditCutoff, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        async Task<long> DeleteAsync(string sql, params object[] values)
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
+            Add(command, values);
+            return await command.ExecuteNonQueryAsync(ct);
+        }
+        // Only questions the system answered go; an operator's answer is a decision the next scan
+        // must keep finding, or it would ask the same question again.
+        var reviews = await DeleteAsync("DELETE FROM review_items WHERE state='Resolved' AND data->>'resolution' LIKE 'system:%' " +
+            "AND coalesce((data->>'resolvedAt')::timestamptz, updated_at) < $1", reviewCutoff);
+        var resolutions = await DeleteAsync("DELETE FROM resolutions WHERE created_at < $1", reviewCutoff);
+        var operations = await DeleteAsync("DELETE FROM review_operations WHERE created_at < $1", reviewCutoff);
+        var audit = await DeleteAsync("DELETE FROM audit_events WHERE created_at < $1 AND NOT (coalesce(data->>'action','') = ANY($2))",
+            auditCutoff, RetentionPolicy.ProtectedAuditActions.ToArray());
+        var result = new RetentionResult(reviews, resolutions, operations, audit);
+        await using (var record = new NpgsqlCommand("INSERT INTO audit_events(id,data,created_at) VALUES($1,$2,$3)", connection, transaction))
+        {
+            var now = DateTimeOffset.UtcNow;
+            var id = Guid.NewGuid();
+            Add(record, id, Json(new AuditEvent(id, ReviewIdentity.SystemActor, "RetentionApplied", "System", Guid.Empty,
+                Json(new { reviewCutoff, auditCutoff }), Json(result), Guid.NewGuid(), now)), now);
+            await record.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return result;
+    }
+    public async Task<(long Count, long Bytes)> CountUnhashedArtifactsAsync(CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand($"SELECT count(*), COALESCE(sum(a.size),0)::bigint {UnhashedArtifacts}");
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
     public async Task<long> MarkMissingExceptAsync(Guid libraryId, IReadOnlySet<string> paths, DateTimeOffset at, CancellationToken ct)
     {
-        await using var command = dataSource.CreateCommand("""
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var missing = new List<Guid>();
+        await using (var command = new NpgsqlCommand("""
             UPDATE artifacts SET
                 data=jsonb_set(jsonb_set(jsonb_set(data,'{state}',to_jsonb(1)),'{lastSeenAt}',to_jsonb($3::timestamptz)),'{version}',to_jsonb(coalesce((data->>'version')::bigint,0)+1)),
                 updated_at=now()
@@ -533,9 +713,19 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             -- 0 is Present and 1 is Missing. Comparing against the name matched no row, so a file
             -- deleted from the archive stayed Present and kept its Play control.
             WHERE library_id=$1 AND data->>'state'='0' AND NOT(relative_path=ANY($2))
-            """);
-        Add(command, libraryId, paths.ToArray(), at);
-        return await command.ExecuteNonQueryAsync(ct);
+            RETURNING id
+            """, connection, transaction))
+        {
+            Add(command, libraryId, paths.ToArray(), at);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) missing.Add(reader.GetGuid(0));
+        }
+        // An unknown-content question about a file that is no longer there has no answer to give.
+        if (missing.Count > 0)
+            await ResolveSystemReviewsAsync(connection, transaction,
+                missing.Select(ReviewIdentity.UnknownContent).ToArray(), ReviewIdentity.SystemMissing, "Unknown content", ct);
+        await transaction.CommitAsync(ct);
+        return missing.Count;
     }
 
     public async Task<Page<Artifact>> SearchArtifactsAsync(string? query, int page, int pageSize, CancellationToken ct)
@@ -566,43 +756,65 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
 
     public async Task<DashboardSummary> GetDashboardSummaryAsync(CancellationToken ct)
     {
+        // One pass per table: the artifact, scan, review and game counters used to be separate scalar
+        // subqueries, each scanning the same table again. FILTER keeps every counter's predicate exactly
+        // as it was, so the numbers are unchanged; only the number of scans drops.
         var visible = CatalogVisibility.SqlPredicate("g");
         var sql = $$$"""
+        WITH artifact_counts AS (
+          SELECT count(*) AS total,
+            count(*) FILTER (WHERE data->>'state'='0') AS present,
+            coalesce(sum(size) FILTER (WHERE data->>'state'='0'),0) AS present_bytes,
+            count(*) FILTER (WHERE data->>'state'='0' AND sha256 IS NOT NULL) AS hashed,
+            count(*) FILTER (WHERE data->>'state'='0' AND data->>'mediaType'<>'7') AS recognized,
+            count(*) FILTER (WHERE data->>'state'='0' AND data->>'mediaType'='7') AS unknown,
+            count(*) FILTER (WHERE data->>'state'='1') AS missing
+          FROM artifacts
+        ), duplicate_counts AS (
+          SELECT coalesce(sum(c-1),0) AS duplicates,coalesce(sum((c-1)*size),0) AS duplicate_bytes
+          FROM (SELECT size,count(*) c FROM artifacts WHERE sha256 IS NOT NULL AND data->>'state'='0' GROUP BY size,sha256 HAVING count(*)>1) d
+        ), scan_counts AS (
+          SELECT count(*) FILTER (WHERE data->>'state' NOT IN ('6','7','8')) AS active,
+            count(*) FILTER (WHERE data->>'state'='6') AS completed,
+            max((data->>'finishedAt')::timestamptz) FILTER (WHERE data->>'state'='6' AND data->>'mode' IN ('1','2')) AS last_full,
+            max((data->>'finishedAt')::timestamptz) FILTER (WHERE data->>'state'='6' AND data->>'mode'='0') AS last_incremental
+          FROM scan_runs
+        ), review_counts AS (
+          SELECT count(*) FILTER (WHERE data->>'reason'<>'Unknown content') AS actionable,count(*) AS records
+          FROM review_items WHERE state='Open'
+        ), game_counts AS (
+          SELECT count(DISTINCT lower(g.title)) FILTER (WHERE {{{visible}}}) AS visible,
+            count(DISTINCT lower(g.title)) FILTER (WHERE NOT ({{{visible}}})) AS excluded
+          FROM games g
+        )
         SELECT
-          (SELECT count(*) FROM library_roots), (SELECT count(*) FROM artifacts),
-          (SELECT count(*) FROM artifacts WHERE data->>'state'='0'),
-          (SELECT count(DISTINCT lower(g.title)) FROM games g WHERE {{{visible}}}),
+          (SELECT count(*) FROM library_roots), a.total, a.present, gc.visible,
           (SELECT count(DISTINCT lower(g.data->>'title') || ':' || coalesce(r.data->>'platform',''))
-             FROM releases r JOIN games g ON g.id=(r.data->>'gameId')::uuid WHERE {{{visible}}}),
+             FROM releases r JOIN games g ON g.id=r.game_id WHERE {{{visible}}}),
           (SELECT count(*) FROM bundles),
-          (SELECT coalesce(sum(size),0) FROM artifacts WHERE data->>'state'='0'),
-          (SELECT count(*) FROM artifacts WHERE data->>'state'='0' AND sha256 IS NOT NULL),
-          (SELECT count(*) FROM artifacts WHERE data->>'state'='0' AND data->>'mediaType'<>'7'),
-          (SELECT count(*) FROM artifacts WHERE data->>'state'='0' AND data->>'mediaType'='7'),
-          (SELECT count(*) FROM artifacts WHERE data->>'state'='1'),
-          (SELECT coalesce(sum(c-1),0) FROM (SELECT count(*) c FROM artifacts WHERE sha256 IS NOT NULL AND data->>'state'='0' GROUP BY size,sha256 HAVING count(*)>1) d),
-          (SELECT coalesce(sum((c-1)*size),0) FROM (SELECT size,count(*) c FROM artifacts WHERE sha256 IS NOT NULL AND data->>'state'='0' GROUP BY size,sha256 HAVING count(*)>1) d),
-          (SELECT count(*) FROM review_items WHERE state='Open' AND data->>'reason'<>'Unknown content'),
+          a.present_bytes, a.hashed, a.recognized, a.unknown - ({{{BundledUnknownArtifactsSql}}}), a.missing,
+          d.duplicates, d.duplicate_bytes,
+          rc.actionable,
           (SELECT count(*) FROM findings WHERE data->>'severity'='3'),
-          (SELECT count(*) FROM scan_runs WHERE data->>'state' NOT IN ('6','7','8')),
+          s.active,
           (SELECT count(*) FROM library_roots l WHERE coalesce((l.data->>'enabled')::boolean,true)=true AND
              (coalesce((l.data->>'isAvailable')::boolean,false)=false OR coalesce((l.data->>'isReadOnly')::boolean,false)=false OR
-              (coalesce((l.data->>'hasEntries')::boolean,true)=false AND EXISTS (SELECT 1 FROM artifacts a WHERE a.library_id=l.id AND a.data->>'state'='0')))),
-          (SELECT count(DISTINCT lower(g.title)) FROM games g WHERE NOT ({{{visible}}})),
+              (coalesce((l.data->>'hasEntries')::boolean,true)=false AND EXISTS (SELECT 1 FROM artifacts x WHERE x.library_id=l.id AND x.data->>'state'='0')))),
+          gc.excluded,
           (SELECT count(*) FROM match_candidates WHERE state NOT IN ('Accepted','Rejected')),
-          (SELECT max((data->>'finishedAt')::timestamptz) FROM scan_runs WHERE data->>'state'='6' AND data->>'mode' IN ('1','2')),
-          (SELECT max((data->>'finishedAt')::timestamptz) FROM scan_runs WHERE data->>'state'='6' AND data->>'mode'='0'),
-          ((SELECT count(*) FROM catalog_sources) > 0 AND (SELECT count(*) FROM scan_runs WHERE data->>'state'='6') = 0),
-          (SELECT count(*) FROM review_items WHERE state='Open'),
+          s.last_full, s.last_incremental,
+          ((SELECT count(*) FROM catalog_sources) > 0 AND s.completed = 0),
+          rc.records,
           (SELECT count(*) FROM (
              SELECT DISTINCT game_id,coalesce(data->>'platform','')
              FROM game_artwork
-             WHERE quality_score<80 OR data->>'verificationStatus' IN ('0','3')
+             WHERE {{{ArtworkNeedsReviewPredicate}}}
            ) artwork_review)
+        FROM artifact_counts a, duplicate_counts d, scan_counts s, review_counts rc, game_counts gc
         """;
         await using var command = dataSource.CreateCommand(sql);
         await using var reader = await command.ExecuteReaderAsync(ct); await reader.ReadAsync(ct);
-        return new(Enumerable.Range(0, 19).Select(reader.GetInt64).ToArray() is var v ? v[0] : 0,
+        return new(reader.GetInt64(0),
             reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5),
             reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetInt64(10),
             reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13), reader.GetInt64(14), reader.GetInt64(15), reader.GetInt64(16),
@@ -636,7 +848,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
                   WHERE x.game_id=vg.id AND a.data->>'state'='0'
                     AND lower(coalesce(a.data->>'platform','')) || '|' ||
                         lower(coalesce(substring(a.relative_path from '\.[^./\\]+$'),'')) = ANY($2)
-                ) AS ready
+                ) OR {{{HasSheetBesideTrackSql("vg.id", "$2")}}} AS ready
               FROM visible_games vg LEFT JOIN game_platforms gp ON gp.id=vg.id
               GROUP BY vg.id
             )
@@ -679,22 +891,45 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
 
     public async Task<StorageSummary> GetStorageSummaryAsync(CancellationToken ct)
     {
-        var dashboard = await GetDashboardSummaryAsync(ct); var platforms = await ListPlatformsAsync(ct);
+        // Storage needs only the two byte totals; computing the full dashboard here doubled its cost
+        // for every storage poll. Both expressions are the dashboard's own, so the values agree.
+        long totalBytes; long duplicateBytes;
+        await using (var totals = dataSource.CreateCommand("""
+            SELECT (SELECT coalesce(sum(size),0) FROM artifacts WHERE data->>'state'='0'),
+              (SELECT coalesce(sum((c-1)*size),0) FROM (SELECT size,count(*) c FROM artifacts WHERE sha256 IS NOT NULL AND data->>'state'='0' GROUP BY size,sha256 HAVING count(*)>1) d)
+            """))
+        await using (var totalsReader = await totals.ExecuteReaderAsync(ct))
+        {
+            await totalsReader.ReadAsync(ct);
+            totalBytes = totalsReader.GetInt64(0); duplicateBytes = totalsReader.GetInt64(1);
+        }
+        var platforms = await ListPlatformsAsync(ct);
         const string sql = "SELECT l.id,l.name,count(a.id)::bigint,coalesce(sum(a.size) FILTER (WHERE a.data->>'state'='0'),0)::bigint,count(a.id) FILTER (WHERE a.data->>'state'='1')::bigint FROM library_roots l LEFT JOIN artifacts a ON a.library_id=l.id GROUP BY l.id,l.name ORDER BY l.name";
         await using var command = dataSource.CreateCommand(sql); var libraries = new List<LibraryStorageSummary>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct)) libraries.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4)));
-        return new(dashboard.TotalBytes, dashboard.DuplicateBytes, platforms, libraries);
+        return new(totalBytes, duplicateBytes, platforms, libraries);
     }
+
+    /// <summary>
+    /// Present files of an unknown type that a bundle's own question already covers, such as the data of
+    /// an extracted title. Nobody is waiting for an answer about them, so they are not reported as unidentified.
+    /// </summary>
+    private const string BundledUnknownArtifactsSql = """
+        SELECT count(DISTINCT a.id) FROM bundles b
+        CROSS JOIN LATERAL jsonb_array_elements(b.data->'members') m
+        JOIN artifacts a ON a.id=(m->>'artifactId')::uuid
+        WHERE a.data->>'state'='0' AND a.data->>'mediaType'='7'
+        """;
 
     public async Task<HealthSummary> GetHealthSummaryAsync(CancellationToken ct)
     {
-        const string sql = """
+        var sql = $$$"""
             SELECT
               (SELECT count(*) FROM findings WHERE data->>'severity'='3'),
               (SELECT count(*) FROM findings WHERE data->>'severity'='2'),
               (SELECT count(*) FROM findings WHERE data->>'severity' IN ('0','1')),
-              (SELECT count(*) FROM artifacts WHERE data->>'state'='0' AND data->>'mediaType'='7'),
+              (SELECT count(*) FROM artifacts WHERE data->>'state'='0' AND data->>'mediaType'='7') - ({{{BundledUnknownArtifactsSql}}}),
               (SELECT count(*) FROM artifacts WHERE data->>'state'='1'),
               (SELECT count(*) FROM bundles WHERE data->>'state' IN ('1','2'))
             """;
@@ -709,6 +944,87 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         var recent = await ListJsonAsync<Finding>(
             "SELECT data FROM findings ORDER BY created_at DESC LIMIT 100", ct);
         return new(critical, warning, notice, unknown, missing, incomplete, recent);
+    }
+
+    public async Task<SystemMetricsCounts> GetSystemMetricsCountsAsync(CancellationToken ct)
+    {
+        // The metrics endpoint used to load and deserialize up to 200 jobs, 100 scans, 500 review groups
+        // and 1000 artwork rows only to count them. Each CTE keeps the window and ordering of the list it
+        // replaces (ListJobsAsync, ListScansAsync, ListReviewGroupsAsync, ListArtworkNeedingReviewAsync),
+        // and the review grouping mirrors SearchReviewGroupsAsync, so the counters are unchanged.
+        var sql = $"""
+            WITH recent_jobs AS (
+              SELECT data FROM jobs WHERE data IS NOT NULL ORDER BY scheduled_at DESC LIMIT 200
+            ), recent_scans AS (
+              SELECT data FROM scan_runs ORDER BY created_at DESC LIMIT 100
+            ), review_source AS (
+              SELECT ri.id,ri.data,ri.updated_at,a.size,l.name AS library,a.data->>'platform' AS platform,
+                CASE
+                    WHEN ri.data->>'reason' ILIKE '%unknown%' THEN 'unknown'
+                    WHEN ri.data->>'reason' ILIKE '%incomplete%' THEN 'incomplete'
+                    WHEN ri.data->>'reason' ILIKE '%integrity%' OR ri.data->>'reason' ILIKE '%changed%' THEN 'changed'
+                    WHEN ri.data->>'reason' ILIKE '%duplicate%' THEN 'duplicates'
+                    ELSE 'decisions'
+                END AS category,
+                {TitlePathPatternSql} AS path_pattern
+              FROM review_items ri
+              LEFT JOIN artifacts a ON a.id=coalesce(
+                  nullif((ri.data->>'payloadJson')::jsonb->>'id',''),
+                  nullif((ri.data->>'payloadJson')::jsonb->>'Id',''))::uuid
+              LEFT JOIN library_roots l ON l.id=a.library_id
+              WHERE ri.state='Open' {EnabledLibrarySql}
+            ), review_ranked AS (
+              SELECT review_source.*,row_number() OVER (
+                  PARTITION BY category,data->>'reason',library,platform,path_pattern ORDER BY updated_at DESC,id) AS scope_rank
+              FROM review_source
+            ), review_groups AS (
+              SELECT max((data->>'severity')::int) AS severity_rank,least(count(*),10000)::bigint AS scoped_count,
+                coalesce(sum(size) FILTER (WHERE scope_rank <= 10000),0)::bigint AS estimated_bytes,
+                max(updated_at) AS latest_updated_at
+              FROM review_ranked
+              GROUP BY category,data->>'reason',library,platform,path_pattern
+              ORDER BY severity_rank DESC,estimated_bytes DESC,scoped_count DESC,latest_updated_at DESC
+              LIMIT 500
+            ), artwork AS (
+              SELECT data FROM (
+                SELECT DISTINCT ON (game_id,coalesce(data->>'platform','')) game_id,coalesce(data->>'platform','') AS platform_key,data
+                FROM game_artwork WHERE {ArtworkNeedsReviewPredicate}
+                ORDER BY game_id,coalesce(data->>'platform',''),quality_score,updated_at DESC) review
+              ORDER BY game_id,platform_key
+              LIMIT 1000
+            )
+            SELECT j.queued,j.active,j.failed,j.total,s.active,s.failed,s.completed,s.rate,
+              r.groups,r.items,r.bytes,w.items,w.quality
+            FROM (SELECT count(*) FILTER (WHERE data->>'state'='0')::int AS queued,
+                    count(*) FILTER (WHERE data->>'state'='1')::int AS active,
+                    count(*) FILTER (WHERE data->>'state' IN ('4','5'))::int AS failed,
+                    count(*)::int AS total
+                  FROM recent_jobs) j,
+                 (SELECT count(*) FILTER (WHERE data->>'state' IN ('1','2','3'))::int AS active,
+                    count(*) FILTER (WHERE data->>'state'='7')::int AS failed,
+                    count(*) FILTER (WHERE completed)::int AS completed,
+                    avg((data->>'itemsCompleted')::double precision / greatest(1,
+                        extract(epoch FROM (data->>'finishedAt')::timestamptz - (data->>'startedAt')::timestamptz)::double precision))
+                      FILTER (WHERE completed) AS rate
+                  FROM (SELECT data,data->>'state'='6' AND data->>'startedAt' IS NOT NULL AND data->>'finishedAt' IS NOT NULL AS completed
+                        FROM recent_scans) scans) s,
+                 (SELECT count(*)::int AS groups,coalesce(sum(scoped_count),0)::bigint AS items,
+                    coalesce(sum(estimated_bytes),0)::bigint AS bytes
+                  FROM review_groups) r,
+                 (SELECT count(*)::int AS items,coalesce(sum((data->>'qualityScore')::numeric),0) AS quality
+                  FROM artwork) w
+            """;
+        await using var command = dataSource.CreateCommand(sql);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        var completedScans = reader.GetInt32(6);
+        var artworkItems = reader.GetInt32(11);
+        // Averages are rounded here, as the list-based version did, so the JSON values stay identical.
+        return new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3),
+            reader.GetInt32(4), reader.GetInt32(5),
+            completedScans == 0 ? 0 : Math.Round(reader.GetDouble(7), 2),
+            reader.GetInt32(8), reader.GetInt64(9), reader.GetInt64(10), artworkItems,
+            artworkItems == 0 ? 100 : Math.Round(reader.GetDecimal(12) / artworkItems, 2));
     }
 
     public Task<IReadOnlyList<Artifact>> GetDuplicatesAsync(CancellationToken ct) => ListJsonAsync<Artifact>("SELECT data FROM artifacts WHERE (size,sha256) IN (SELECT size,sha256 FROM artifacts WHERE sha256 IS NOT NULL GROUP BY size,sha256 HAVING count(*)>1) ORDER BY sha256,relative_path", ct);
@@ -735,7 +1051,82 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         ListJsonAsync<ArchiveMember>("SELECT data FROM archive_members WHERE artifact_id=$1 ORDER BY sequence", ct, artifactId);
     public async Task AddBundleAsync(Bundle bundle, CancellationToken ct) => await ExecuteAsync("INSERT INTO bundles(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=now()", ct, bundle.Id, Json(bundle));
     public Task<IReadOnlyList<Bundle>> ListBundlesAsync(CancellationToken ct) => ListJsonAsync<Bundle>("SELECT data FROM bundles ORDER BY updated_at DESC", ct);
-    public async Task AddReviewAsync(ReviewItem item, CancellationToken ct) => await ExecuteAsync("INSERT INTO review_items(id,state,data) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING", ct, item.Id, item.State.ToString(), Json(item));
+    public async Task AddReviewAsync(ReviewItem item, CancellationToken ct)
+    {
+        // A review the system closed because its condition went away is reopened when the condition
+        // returns; anything an operator resolved stays resolved. The reopening is audited. "existing"
+        // reads the pre-statement snapshot and must not lock the row the upsert itself modifies.
+        var auditId = Guid.NewGuid();
+        await using var command = dataSource.CreateCommand("""
+            WITH existing AS (SELECT id,data FROM review_items WHERE id=$1),
+            upserted AS (
+                INSERT INTO review_items(id,state,data) VALUES($1,$2,$3)
+                ON CONFLICT(id) DO UPDATE SET state=excluded.state,
+                    data=jsonb_set(excluded.data,'{createdAt}',review_items.data->'createdAt'),updated_at=now()
+                WHERE excluded.state='Open' AND review_items.state='Resolved'
+                  AND starts_with(coalesce(review_items.data->>'resolution',''),$4)
+                RETURNING id,data)
+            INSERT INTO audit_events(id,data,created_at)
+            SELECT $5::uuid,jsonb_build_object('id',$5::uuid,'actor',$6::text,'action','ReviewReopenedBySystem',
+                'targetType','ReviewItem','targetId',u.id,'beforeJson',e.data::text,'afterJson',u.data::text,
+                'correlationId',$5::uuid,'createdAt',now()),now()
+            FROM upserted u JOIN existing e ON e.id=u.id
+            """);
+        Add(command, item.Id, item.State.ToString(), Json(item), ReviewIdentity.SystemResolutionPrefix, auditId, ReviewIdentity.SystemActor);
+        await command.ExecuteNonQueryAsync(ct);
+        if (item.State != ReviewState.Open) return;
+        // An open question stays current: a later scan can find more than the first one did. This only
+        // updates what the question describes, so it is no decision and is not audited.
+        await using var refresh = dataSource.CreateCommand("""
+            UPDATE review_items SET data=jsonb_set(data,'{payloadJson}',to_jsonb($2::text)),updated_at=now()
+            WHERE id=$1 AND state='Open' AND data->>'payloadJson' IS DISTINCT FROM $2::text
+            """);
+        refresh.Parameters.AddWithValue(item.Id);
+        // A JSON-shaped string would otherwise be sent as jsonb, while this column value is text.
+        refresh.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, item.PayloadJson);
+        await refresh.ExecuteNonQueryAsync(ct);
+    }
+    public async Task<bool> ResolveSystemReviewAsync(Guid reviewId, string resolution, CancellationToken ct)
+    {
+        if (!resolution.StartsWith(ReviewIdentity.SystemResolutionPrefix, StringComparison.Ordinal))
+            throw new ArgumentException("Automatic resolutions must carry the system provenance prefix.", nameof(resolution));
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var resolved = await ResolveSystemReviewsAsync(connection, transaction, [reviewId], resolution, null, ct);
+        await transaction.CommitAsync(ct);
+        return resolved > 0;
+    }
+    /// <summary>
+    /// Resolve the open reviews among <paramref name="reviewIds"/>, recording the system provenance and
+    /// one audit event per review. Deferred and resolved reviews belong to the operator and are skipped.
+    /// </summary>
+    private static async Task<int> ResolveSystemReviewsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid[] reviewIds, string resolution, string? reason, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            WITH before AS (
+                SELECT id,data FROM review_items
+                WHERE id=ANY($1) AND state='Open' AND ($3::text IS NULL OR data->>'reason'=$3)
+                FOR UPDATE),
+            resolved AS (
+                UPDATE review_items r SET state='Resolved',
+                    data=r.data || jsonb_build_object('state',2,'resolution',$2::text,'resolvedAt',now()),
+                    updated_at=now()
+                FROM before b WHERE r.id=b.id
+                RETURNING r.id,r.data,b.data AS before_data),
+            audited AS (SELECT gen_random_uuid() AS audit_id,* FROM resolved)
+            INSERT INTO audit_events(id,data,created_at)
+            SELECT audit_id,jsonb_build_object('id',audit_id,'actor',$4::text,'action','ReviewResolvedBySystem',
+                'targetType','ReviewItem','targetId',id,'beforeJson',before_data::text,'afterJson',data::text,
+                'correlationId',audit_id,'createdAt',now()),now()
+            FROM audited
+            """, connection, transaction);
+        command.Parameters.AddWithValue(reviewIds);
+        command.Parameters.Add(new NpgsqlParameter { Value = resolution, NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.Add(new NpgsqlParameter { Value = DbValue(reason), NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.Add(new NpgsqlParameter { Value = ReviewIdentity.SystemActor, NpgsqlDbType = NpgsqlDbType.Text });
+        return await command.ExecuteNonQueryAsync(ct);
+    }
     public Task<IReadOnlyList<ReviewItem>> ListReviewsAsync(CancellationToken ct) => ListJsonAsync<ReviewItem>("SELECT data FROM review_items ORDER BY updated_at DESC", ct);
     public async Task<Page<ReviewItem>> SearchReviewsAsync(ReviewState? state, string? reason, int page, int pageSize, CancellationToken ct)
     {
@@ -750,6 +1141,63 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
     }
     public async Task<IReadOnlyList<ReviewGroup>> ListReviewGroupsAsync(ReviewState state, CancellationToken ct) =>
         (await SearchReviewGroupsAsync(new ReviewGroupQuery { State = state, Page = 1, PageSize = 500 }, ct)).Items;
+
+    // The title folder the scan groups games by: roms/<platform>/<title>/*, PC/<title>/*, <release>/*.
+    private const string TitlePathPatternSql = """
+        CASE
+            WHEN a.relative_path IS NULL THEN '(no file path)'
+            WHEN lower(split_part(a.relative_path, '/', 1))='roms' AND array_length(string_to_array(a.relative_path, '/'), 1) >= 4
+                THEN split_part(a.relative_path, '/', 1) || '/' || split_part(a.relative_path, '/', 2) || '/' || split_part(a.relative_path, '/', 3) || '/*'
+            WHEN array_length(string_to_array(a.relative_path, '/'), 1) >= 3
+                THEN split_part(a.relative_path, '/', 1) || '/' || split_part(a.relative_path, '/', 2) || '/*'
+            WHEN position('/' in a.relative_path) > 0 THEN split_part(a.relative_path, '/', 1) || '/*'
+            ELSE a.relative_path
+        END
+        """;
+
+    private const string FolderPathPatternSql = """
+        CASE
+            WHEN a.relative_path IS NULL THEN '(no file path)'
+            WHEN position('/' in a.relative_path) > 0 THEN regexp_replace(a.relative_path, '/[^/]*$', '') || '/*'
+            ELSE a.relative_path
+        END
+        """;
+
+    // Reviews without a file (bundle and decision reviews) always count; file reviews only in enabled libraries.
+    private const string EnabledLibrarySql = "AND (l.id IS NULL OR l.data->>'enabled'='true')";
+
+    public async Task<ReviewGroupPreview> PreviewReviewGroupAsync(IReadOnlyList<Guid> ids, CancellationToken ct)
+    {
+        if (ids.Count is 0 or > 10000) throw new ArgumentException("A preview covers between 1 and 10,000 reviews.", nameof(ids));
+        await using var command = dataSource.CreateCommand("""
+            WITH chosen AS (
+                SELECT ri.id, ri.state, a.id AS artifact_id, a.size, a.relative_path, l.name AS library, a.data->>'platform' AS platform
+                FROM review_items ri
+                LEFT JOIN artifacts a ON a.id=coalesce(
+                    nullif((ri.data->>'payloadJson')::jsonb->>'id',''),
+                    nullif((ri.data->>'payloadJson')::jsonb->>'Id',''))::uuid
+                LEFT JOIN library_roots l ON l.id=a.library_id
+                WHERE ri.id = ANY($1))
+            SELECT count(*)::int, count(DISTINCT artifact_id)::int,
+                (SELECT coalesce(sum(size),0)::bigint FROM (SELECT DISTINCT artifact_id, size FROM chosen WHERE artifact_id IS NOT NULL) files),
+                coalesce(array_agg(DISTINCT library) FILTER (WHERE library IS NOT NULL), '{}'),
+                coalesce(array_agg(DISTINCT platform) FILTER (WHERE platform IS NOT NULL), '{}'),
+                coalesce((array_agg(relative_path ORDER BY relative_path) FILTER (WHERE relative_path IS NOT NULL))[1:10], '{}'),
+                count(*) FILTER (WHERE state='Resolved')::int
+            FROM chosen
+            """);
+        command.Parameters.AddWithValue(ids.ToArray());
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetFieldValue<string[]>(3),
+            reader.GetFieldValue<string[]>(4), reader.GetFieldValue<string[]>(5), reader.GetInt32(6));
+    }
+
+    public async Task<IReadOnlyList<ReviewOperationSummary>> ListReviewOperationsAsync(int limit, CancellationToken ct) =>
+        (await ListJsonAsync<ReviewOperation>("SELECT data FROM review_operations ORDER BY created_at DESC LIMIT $1", ct, Math.Clamp(limit, 1, 100)))
+            .Select(operation => new ReviewOperationSummary(operation.Id, operation.Resolution, operation.Actor, operation.CreatedAt,
+                operation.UndoneAt, operation.BulkAction, operation.ScopePattern, operation.Before.Count))
+            .ToArray();
 
     public async Task<Page<ReviewGroup>> SearchReviewGroupsAsync(ReviewGroupQuery query,
         CancellationToken ct)
@@ -790,19 +1238,13 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
                     WHEN ri.data->>'reason' ILIKE '%duplicate%' THEN 'duplicates'
                     ELSE 'decisions'
                 END AS category,
-                CASE
-                    WHEN a.relative_path IS NULL THEN '(no file path)'
-                    WHEN array_length(string_to_array(a.relative_path, '/'), 1) >= 3
-                        THEN split_part(a.relative_path, '/', 1) || '/' || split_part(a.relative_path, '/', 2) || '/*'
-                    WHEN position('/' in a.relative_path) > 0 THEN split_part(a.relative_path, '/', 1) || '/*'
-                    ELSE a.relative_path
-                END AS path_pattern
+                __PATH_PATTERN__ AS path_pattern
             FROM review_items ri
             LEFT JOIN artifacts a ON a.id=coalesce(
                 nullif((ri.data->>'payloadJson')::jsonb->>'id',''),
                 nullif((ri.data->>'payloadJson')::jsonb->>'Id',''))::uuid
             LEFT JOIN library_roots l ON l.id=a.library_id
-            WHERE ri.state=$1
+            WHERE ri.state=$1 __ENABLED__
         ), ranked AS (
             SELECT source.*,
                 row_number() OVER (
@@ -840,7 +1282,9 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         ORDER BY __ORDER__
         LIMIT $2 OFFSET $3
         """.Replace("__WHERE__", where, StringComparison.Ordinal)
-            .Replace("__ORDER__", order, StringComparison.Ordinal);
+            .Replace("__ORDER__", order, StringComparison.Ordinal)
+            .Replace("__PATH_PATTERN__", query.Grouping == ReviewGrouping.Folder ? FolderPathPatternSql : TitlePathPatternSql, StringComparison.Ordinal)
+            .Replace("__ENABLED__", query.IncludeDisabledLibraries ? "" : EnabledLibrarySql, StringComparison.Ordinal);
         await using var command = dataSource.CreateCommand(sql);
         Add(command, values.ToArray());
         var result = new List<ReviewGroup>();
@@ -871,7 +1315,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
     }
 
     public async Task<ReviewOperation> ApplyReviewGroupActionAsync(IReadOnlyList<Guid> ids, int expectedCount,
-        ReviewBulkAction action, string? platform, string? pathPattern, string actor, CancellationToken ct)
+        ReviewBulkAction action, string? platform, string? pathPattern, string actor, CancellationToken ct, MediaType? mediaType = null)
     {
         var exactIds = ids.Distinct().ToArray();
         if (exactIds.Length == 0 || exactIds.Length > 10_000 || exactIds.Length != expectedCount)
@@ -879,10 +1323,10 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         var normalizedPlatform = string.IsNullOrWhiteSpace(platform) ? null : platform.Trim().ToLowerInvariant();
         if (action == ReviewBulkAction.AcceptPlatform && normalizedPlatform is null)
             throw new ArgumentException("A platform is required when accepting a platform classification.", nameof(platform));
+        if (mediaType is MediaType.Unknown)
+            throw new ArgumentException("Accepting a platform cannot keep the content type unknown.", nameof(mediaType));
         var normalizedPattern = string.IsNullOrWhiteSpace(pathPattern) ? null : pathPattern.Trim().Replace('\\', '/');
-        if (action == ReviewBulkAction.ExcludeFolderPattern &&
-            (normalizedPattern is null || !normalizedPattern.EndsWith("/*", StringComparison.Ordinal) || normalizedPattern.StartsWith('/') || normalizedPattern.Contains("..", StringComparison.Ordinal)))
-            throw new ArgumentException("A bounded relative folder pattern ending in /* is required.", nameof(pathPattern));
+        if (action == ReviewBulkAction.ExcludeFolderPattern) LibraryContentPolicy.ExclusionPrefix(normalizedPattern);
 
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -917,6 +1361,13 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             while (await reader.ReadAsync(ct)) beforeOverrides.Add(Deserialize<ArtifactOverride>(reader.GetString(0)));
         }
 
+        // Accepting a platform also settles the content type, or the artifacts stay unknown and the
+        // question returns on the next scan.
+        var acceptedType = action == ReviewBulkAction.AcceptPlatform
+            ? mediaType ?? LibraryContentPolicy.InferAcceptedMediaType(beforeArtifacts, normalizedPlatform!) ??
+                throw new ArgumentException("The group's classification evidence does not settle one media type; choose the media type to accept.", nameof(mediaType))
+            : (MediaType?)null;
+
         var beforeLibraries = new List<LibraryRoot>();
         var afterLibraries = new List<LibraryRoot>();
         if (action == ReviewBulkAction.ExcludeFolderPattern)
@@ -926,10 +1377,17 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             var prefix = normalizedPattern![..^1];
             if (beforeArtifacts.Any(item => !item.RelativePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
                 throw new ConcurrencyException("The proposed folder pattern no longer contains the exact previewed artifacts.");
+            // A top-level folder is never excluded on behalf of files that sit deeper inside it.
+            if (prefix.Count(character => character == '/') == 1 && beforeArtifacts.Any(item => item.RelativePath.Count(character => character == '/') > 1))
+                throw new ArgumentException("A top-level folder cannot be excluded for files in its subfolders; exclude their own folder.", nameof(pathPattern));
             await using var selectLibrary = new NpgsqlCommand("SELECT data FROM library_roots WHERE id=$1 FOR UPDATE", connection, transaction);
             Add(selectLibrary, libraryIds[0]);
             var libraryJson = await selectLibrary.ExecuteScalarAsync(ct) as string ?? throw new ConcurrencyException("The previewed library no longer exists.");
             var library = Deserialize<LibraryRoot>(libraryJson);
+            // The scan skips everything under the pattern and then reports whatever it did not see as
+            // missing. Only an exclusion that hides nothing but the previewed artifacts is applied.
+            var scope = await CountExclusionScopeAsync(connection, transaction, library.Id, normalizedPattern, artifactIds, ct);
+            if (!scope.Safe) throw new FolderExclusionConflictException(scope);
             beforeLibraries.Add(library);
             var durablePattern = normalizedPattern[..^1] + "**";
             var exclusions = (library.Exclusions ?? []).Append(durablePattern).Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
@@ -960,6 +1418,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
                 ReviewBulkAction.AcceptPlatform => artifact with
                 {
                     Platform = normalizedPlatform,
+                    MediaType = acceptedType!.Value,
                     Confidence = Confidence.Deterministic,
                     Version = artifact.Version + 1
                 },
@@ -979,6 +1438,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             await update.ExecuteNonQueryAsync(ct);
             var evidenceValue = action switch
             {
+                ReviewBulkAction.AcceptPlatform when acceptedType != artifact.MediaType => $"platform:{normalizedPlatform};media-type:{acceptedType}",
                 ReviewBulkAction.AcceptPlatform => $"platform:{normalizedPlatform}",
                 ReviewBulkAction.ExcludeFolderPattern => $"exclude:{normalizedPattern}",
                 _ => "support-content"
@@ -991,7 +1451,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             if (action != ReviewBulkAction.ExcludeFolderPattern)
             {
                 var manual = action == ReviewBulkAction.AcceptPlatform
-                    ? new ArtifactOverride(artifact.Id, null, normalizedPlatform, false, actor, now)
+                    ? new ArtifactOverride(artifact.Id, acceptedType, normalizedPlatform, false, actor, now)
                     : new ArtifactOverride(artifact.Id, MediaType.SupportFile, null, true, actor, now);
                 afterOverrides.Add(manual);
                 await using var upsertOverride = new NpgsqlCommand("INSERT INTO artifact_overrides(artifact_id,data) VALUES($1,$2) ON CONFLICT(artifact_id) DO UPDATE SET data=excluded.data,updated_at=now()", connection, transaction);
@@ -1031,6 +1491,42 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         foreach (var libraryId in beforeArtifacts.Select(item => item.LibraryId).Distinct())
             await SynchronizeDiscoveredGamesAsync(libraryId, ct);
         return operation;
+    }
+
+    public async Task<FolderExclusionPreview> PreviewFolderExclusionAsync(IReadOnlyList<Guid> ids, string pathPattern, CancellationToken ct)
+    {
+        var pattern = pathPattern.Trim().Replace('\\', '/');
+        LibraryContentPolicy.ExclusionPrefix(pattern);
+        var reviews = await ListJsonAsync<ReviewItem>("SELECT data FROM review_items WHERE id=ANY($1)", ct, ids.Distinct().ToArray());
+        var artifactIds = reviews.Select(ReviewArtifactId).OfType<Guid>().Distinct().ToArray();
+        var artifacts = await ListJsonAsync<Artifact>("SELECT data FROM artifacts WHERE id=ANY($1)", ct, artifactIds);
+        var libraryIds = artifacts.Select(item => item.LibraryId).Distinct().ToArray();
+        if (libraryIds.Length != 1) throw new ConcurrencyException("A folder exclusion must remain within one library.");
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        return await CountExclusionScopeAsync(connection, null, libraryIds[0], pattern, artifactIds, ct);
+    }
+
+    /// <summary>
+    /// Count the present artifacts a folder exclusion would hide. The scan matches exclusions without
+    /// regard to case, so the prefix is compared the same way.
+    /// </summary>
+    private static async Task<FolderExclusionPreview> CountExclusionScopeAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        Guid libraryId, string pattern, Guid[] previewedArtifactIds, CancellationToken ct)
+    {
+        var prefix = LibraryContentPolicy.ExclusionPrefix(pattern);
+        await using var command = new NpgsqlCommand($"""
+            SELECT count(*) FILTER (WHERE id=ANY($3)),count(*),
+                count(*) FILTER (WHERE NOT id=ANY($3) AND data->>'mediaType'<>'{(int)MediaType.Unknown}'),
+                count(*) FILTER (WHERE NOT id=ANY($3) AND data->>'mediaType'='{(int)MediaType.Unknown}')
+            FROM artifacts
+            WHERE library_id=$1 AND data->>'state'='{(int)ArtifactState.Present}' AND starts_with(lower(relative_path),lower($2))
+            """, connection, transaction);
+        command.Parameters.AddWithValue(libraryId);
+        command.Parameters.Add(new NpgsqlParameter { Value = prefix, NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.AddWithValue(previewedArtifactIds);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return new(libraryId, pattern, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
     }
 
     private static Guid? ReviewArtifactId(ReviewItem item)
@@ -1350,6 +1846,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             "DELETE FROM game_collection_members WHERE game_id=$1",
             "DELETE FROM game_tags WHERE game_id=$1",
             "DELETE FROM game_user_states WHERE game_id=$1",
+            "DELETE FROM emulator_game_settings WHERE game_id=$1",
             "DELETE FROM game_relations WHERE game_id=$1 OR related_game_id=$1",
             "DELETE FROM game_media WHERE game_id=$1",
             "DELETE FROM game_achievement_progress WHERE game_id=$1",
@@ -1447,12 +1944,13 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             // One array containment over exact platform-and-container pairs, so the filter can never
             // claim a format no player accepts.
             Add(PlayableFormats.Pairs.ToArray(), """
-                EXISTS (SELECT 1 FROM game_artifact_links x
+                (EXISTS (SELECT 1 FROM game_artifact_links x
                         JOIN artifacts a ON a.id=x.artifact_id
                         WHERE x.game_id=g.id AND a.data->>'state'='0'
                           AND lower(coalesce(a.data->>'platform','')) || '|' ||
                               lower(coalesce(substring(a.relative_path from '\.[^./\\]+$'),'')) = ANY(${0}))
-                """);
+                 OR
+                """ + " " + HasSheetBesideTrackSql("g.id", "${0}") + ")");
 
         return (" WHERE " + string.Join(" AND ", predicates), values);
     }
@@ -1564,6 +2062,32 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         }
         return changed;
     }
+    /// <summary>
+    /// Strip trailing GoodTools dump tags and scene release tags (<see cref="LibraryContentPolicy.GoodToolsTagPattern"/>,
+    /// <see cref="LibraryContentPolicy.SceneReleaseTagPattern"/>) from a title expression. Applied twice,
+    /// because either kind may follow the other.
+    /// </summary>
+    private static string CleanTagsSql(string expression)
+    {
+        string Strip(string value) =>
+            $"regexp_replace(regexp_replace({value}, '{LibraryContentPolicy.GoodToolsTagPattern}', '', 'i'), '{LibraryContentPolicy.SceneReleaseTagPattern}', '', 'i')";
+        return Strip(Strip(expression));
+    }
+
+    /// <summary>Strip trailing release-group, region-code and platform suffixes from a title expression.</summary>
+    private static string CleanReleaseSuffixesSql(string expression) => $$"""
+        btrim(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+            {{expression}},
+            '\s*(-\s*)?(duplex|codex|flt|reloaded|skidrow|gog|razor1911|venom|psypsp|internal-ps5b)\s*$', '', 'i'),
+            '\s*(\[(u|e|j|ntsc(-[uj])?|pal|scus-[0-9]+|sles-[0-9]+|slus-[0-9]+|ul[eus]-[0-9]+)\]\s*)+$', '', 'i'),
+            '\s*[\[(](usa|eur(ope)?|japan|world|australia|korea|asia|v(er(sion)?)?\s*[0-9]+)[^\])]*$', '', 'i'),
+            '\s*(-?\s*)?(ps[1-5]|playstation\s*[1-5]?|psp|ps\s*vita|switch|wiiu?|gamecube|n64|snes|nes|gba|gbc|nds|3ds)\s*$', '', 'i'), ' -.')
+        """;
+
+    /// <summary>The SQL form of <see cref="LibraryContentPolicy.TitleMatchKey"/>.</summary>
+    private static string TitleKeySql(string expression) =>
+        $"lower(btrim(regexp_replace(translate({expression}, '{LibraryContentPolicy.TrademarkSigns}', ''), '\\s+', ' ', 'g')))";
+
     public async Task<int> SynchronizeDiscoveredGamesAsync(Guid libraryId, CancellationToken ct)
     {
         var sql = $$$"""
@@ -1584,24 +2108,38 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
                 btrim(regexp_replace(regexp_replace(
                     regexp_replace(
                         regexp_replace(
-                            regexp_replace(translate(regexp_replace(raw_title, '\.({{{LibraryExperiencePolicy.TitleExtensionPattern}}})$', '', 'i'), '._', '  '),
+                            regexp_replace({{{CleanTagsSql("translate(regexp_replace(raw_title, '\\.(" + LibraryExperiencePolicy.TitleExtensionPattern + ")$', '', 'i'), '._', '  ')")}}},
                                 '\s*\[(fitgirl( monkey)? repack|dodi repack|gog|portable|repack|update[^]]*|[a-z0-9]{6})\]\s*$', '', 'i'),
                             '\s*\((usa|europe|japan|world|australia|korea|asia)[^)]*\)(\s*\([^)]*\))*\s*$', '', 'i'),
                         '\s*[-–]\s*(duplex|codex|flt|reloaded|skidrow|gog|razor1911|venom|psypsp)\s*$', '', 'i'),
-                    '\s+', ' ', 'g'), '^\d{3,5}\s*-\s*', ''), ' -.') AS title
+                    '\s+', ' ', 'g'), '^\d{3,5}\s*-\s*', ''), ' -.') AS folder_title
             FROM raw
             WHERE lower(raw_title) NOT IN ('covers','imgs','none','$recycle.bin','system volume information')
             GROUP BY platform, raw_title
         )
-        SELECT c.platform, c.title, c.evidence_path, c.artifact_id,
+        , suffixless AS (
+            -- The stored title also loses release-group, region-code and platform suffixes (the update
+            -- below). The key must see the same title, or "Game [U]" and "Game (Europe)" keep two games.
+            SELECT n.*, coalesce(nullif({{{CleanReleaseSuffixesSql("n.folder_title")}}}, ''), n.folder_title) AS title FROM normalized n
+        )
+        , keyed AS (
+            SELECT c.*, {{{TitleKeySql("c.title")}}} AS title_key,
+                md5('ludarium:game:' || lower(regexp_replace(c.raw_title, '\.({{{LibraryExperiencePolicy.TitleExtensionPattern}}})$', '', 'i')))::uuid AS raw_id
+            FROM suffixless c WHERE btrim(c.title)<>''
+        )
+        SELECT k.platform, k.title, k.raw_title, k.evidence_path, k.artifact_id,
             -- Both sides are normalised, so a game keeps its identity when the stripped vocabulary
             -- grows: "Sonic md" and "Sonic" are the same game, and no duplicate is created for it.
+            -- The comparison uses the folded match key, so "Game™" and "Game" are one game too.
             COALESCE((SELECT g.id FROM games g
-                      WHERE lower(regexp_replace(g.title, '(\.|\s+)({{{LibraryExperiencePolicy.TitleExtensionPattern}}})$', '', 'i'))
-                            IN (lower(c.title), lower(regexp_replace(c.raw_title, '\.({{{LibraryExperiencePolicy.TitleExtensionPattern}}})$', '', 'i')))
+                      WHERE {{{TitleKeySql("regexp_replace(g.title, '(\\.|\\s+)(" + LibraryExperiencePolicy.TitleExtensionPattern + ")$', '', 'i')")}}}
+                            IN (k.title_key, {{{TitleKeySql("regexp_replace(k.raw_title, '\\.(" + LibraryExperiencePolicy.TitleExtensionPattern + ")$', '', 'i')")}}})
                       ORDER BY g.updated_at LIMIT 1),
-                     md5('ludarium:game:' || lower(regexp_replace(c.raw_title, '\.({{{LibraryExperiencePolicy.TitleExtensionPattern}}})$', '', 'i')))::uuid) AS game_id
-        FROM normalized c WHERE btrim(c.title)<>'';
+                     -- Folders that only differ by tags or trademark signs and are new to the catalog
+                     -- become one game: the identity of an existing one is preferred, then the first name.
+                     first_value(k.raw_id) OVER (PARTITION BY k.title_key
+                         ORDER BY EXISTS (SELECT 1 FROM games g WHERE g.id=k.raw_id) DESC, k.raw_title)) AS game_id
+        FROM keyed k;
 
         INSERT INTO games(id,title,version,data,origin)
         SELECT DISTINCT ON (game_id) game_id,title,1,
@@ -1621,11 +2159,10 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             SELECT g.id, btrim(regexp_replace(regexp_replace(
                 regexp_replace(
                     regexp_replace(
-                        regexp_replace(translate(regexp_replace(g.title,
-                            '(\.|\s+)({{{LibraryExperiencePolicy.TitleExtensionPattern}}})$', '', 'i'), '._', '  '),
+                        regexp_replace({{{CleanTagsSql("translate(regexp_replace(g.title, '(\\.|\\s+)(" + LibraryExperiencePolicy.TitleExtensionPattern + ")$', '', 'i'), '._', '  ')")}}},
                             '\s*\[(fitgirl( monkey)? repack|dodi repack|gog|portable|repack|update[^]]*|[a-z0-9]{6})\]\s*$', '', 'i'),
                         '\s*\((usa|europe|japan|world|australia|korea|asia)[^)]*\)(\s*\([^)]*\))*\s*$', '', 'i'),
-                    '\s*[-â€“]\s*(duplex|codex|flt|reloaded|skidrow|gog|razor1911|venom|psypsp)\s*$', '', 'i'),
+                    '\s*[-–]\s*(duplex|codex|flt|reloaded|skidrow|gog|razor1911|venom|psypsp)\s*$', '', 'i'),
                 '\s+', ' ', 'g'), '^\d{3,5}\s*-\s*', ''), ' -.') AS title
             FROM games g
             WHERE NOT EXISTS (SELECT 1 FROM metadata_claims m
@@ -1641,6 +2178,8 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
                 'field','title','value',title,'sourceType','DirectoryInference','sourceId',$1::text,
                 'confidence',3,'evidence',jsonb_build_array(jsonb_build_object(
                     'kind','directory.game','value',evidence_path,'source','scan-grouping','sourceVersion','1',
+                    'confidence',3,'observedAt',now()),jsonb_build_object(
+                    'kind','directory.raw-title','value',raw_title,'source','scan-grouping','sourceVersion','1',
                     'confidence',3,'observedAt',now())),
                 'manualLock',false,'createdAt',now(),'supersedesId',null),now()
         FROM discovered_games
@@ -1657,12 +2196,7 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             data=jsonb_set(releases.data,'{title}',to_jsonb(excluded.title)),updated_at=now();
 
         WITH cleaned AS (
-            SELECT g.id,btrim(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
-                g.title,
-                '\s*(-\s*)?(duplex|codex|flt|reloaded|skidrow|gog|razor1911|venom|psypsp|internal-ps5b)\s*$', '', 'i'),
-                '\s*(\[(u|e|j|ntsc(-[uj])?|pal|scus-[0-9]+|sles-[0-9]+|slus-[0-9]+|ul[eus]-[0-9]+)\]\s*)+$', '', 'i'),
-                '\s*[\[(](usa|eur(ope)?|japan|world|australia|korea|asia|v(er(sion)?)?\s*[0-9]+)[^\])]*$', '', 'i'),
-                '\s*(-?\s*)?(ps[1-5]|playstation\s*[1-5]?|psp|ps\s*vita|switch|wiiu?|gamecube|n64|snes|nes|gba|gbc|nds|3ds)\s*$', '', 'i'), ' -.') AS title
+            SELECT g.id,{{{CleanReleaseSuffixesSql("g.title")}}} AS title
             FROM games g
             WHERE NOT EXISTS (SELECT 1 FROM metadata_claims m
                               WHERE m.entity_type='Game' AND m.entity_id=g.id AND m.field='title' AND m.manual_lock)
@@ -1828,36 +2362,109 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         await upsert.ExecuteNonQueryAsync(ct);
         await transaction.CommitAsync(ct);
     }
+    // Without a platform the game-wide selection wins; a game that only has platform-scoped covers
+    // shows its best one (ADR 0082). With a platform only that platform's cover or an upload counts.
     public Task<GameArtwork?> GetSelectedGameArtworkAsync(Guid gameId, CancellationToken ct, string? platform = null) =>
         SingleJsonAsync<GameArtwork>("""
             SELECT data FROM game_artwork
             WHERE game_id=$1 AND selected AND (
-                ($2::text IS NULL AND data->>'platform' IS NULL) OR
+                $2::text IS NULL OR
                 data->>'platform'=$2 OR
-                ($2::text IS NOT NULL AND data->>'platform' IS NULL AND data->>'source'='Uploaded'))
-            ORDER BY (data->>'platform'=$2) DESC,quality_score DESC LIMIT 1
+                (data->>'platform' IS NULL AND data->>'source'='Uploaded'))
+            ORDER BY (CASE WHEN $2::text IS NULL THEN data->>'platform' IS NULL ELSE data->>'platform'=$2 END) DESC,quality_score DESC LIMIT 1
             """, ct, gameId, DbValue(platform));
-    public Task<IReadOnlyList<GameArtwork>> ListGameArtworkAsync(Guid gameId, CancellationToken ct) =>
-        ListJsonAsync<GameArtwork>("SELECT data FROM game_artwork WHERE game_id=$1 ORDER BY selected DESC,quality_score DESC,updated_at DESC", ct, gameId);
-    public async Task SelectGameArtworkAsync(Guid gameId, Guid artworkId, CancellationToken ct)
+
+    public async Task<int> RetireLegacyArtworkSelectionsAsync(CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        await using var exists = new NpgsqlCommand("SELECT count(*) FROM game_artwork WHERE game_id=$1 AND id=$2", connection, transaction);
-        Add(exists, gameId, artworkId);
-        if (Convert.ToInt32(await exists.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) != 1) throw new KeyNotFoundException("Artwork candidate was not found for this game.");
+        var retired = new List<GameArtwork>();
+        await using (var command = new NpgsqlCommand("""
+            UPDATE game_artwork a SET selected=false, data=jsonb_set(a.data,'{selected}','false'), updated_at=now()
+            WHERE a.selected AND a.data->>'platform' IS NULL
+              AND coalesce(a.data->>'verificationStatus','')<>'2' AND coalesce(a.data->>'source','')<>'Uploaded'
+              AND EXISTS (SELECT 1 FROM game_artwork p WHERE p.game_id=a.game_id AND p.selected AND p.data->>'platform' IS NOT NULL)
+            RETURNING a.data
+            """, connection, transaction))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct)) retired.Add(Deserialize<GameArtwork>(reader.GetString(0)));
+        foreach (var artwork in retired)
+        {
+            var before = artwork with { Selected = true };
+            await using var audit = new NpgsqlCommand("INSERT INTO audit_events(id,data,created_at) VALUES($1,$2,$3)", connection, transaction);
+            var now = DateTimeOffset.UtcNow;
+            var id = Guid.NewGuid();
+            Add(audit, id, Json(new AuditEvent(id, ReviewIdentity.SystemActor, "ArtworkRetiredBySystem", "Game", artwork.GameId,
+                Json(before), Json(artwork), Guid.NewGuid(), now)), now);
+            await audit.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return retired.Count;
+    }
+    public Task<IReadOnlyList<GameArtwork>> ListGameArtworkAsync(Guid gameId, CancellationToken ct) =>
+        ListJsonAsync<GameArtwork>("SELECT data FROM game_artwork WHERE game_id=$1 ORDER BY selected DESC,quality_score DESC,updated_at DESC", ct, gameId);
+    public async Task SelectGameArtworkAsync(Guid gameId, Guid artworkId, CancellationToken ct, string? operatorActor = null)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        string beforeJson;
+        await using (var exists = new NpgsqlCommand("SELECT data FROM game_artwork WHERE game_id=$1 AND id=$2 FOR UPDATE", connection, transaction))
+        {
+            Add(exists, gameId, artworkId);
+            beforeJson = await exists.ExecuteScalarAsync(ct) as string ?? throw new KeyNotFoundException("Artwork candidate was not found for this game.");
+        }
         await using var deselect = new NpgsqlCommand("UPDATE game_artwork SET selected=false,data=jsonb_set(data,'{selected}','false'::jsonb),updated_at=now() WHERE game_id=$1 AND selected AND coalesce(data->>'platform','')=coalesce((SELECT data->>'platform' FROM game_artwork WHERE game_id=$1 AND id=$2),'')", connection, transaction);
         Add(deselect, gameId, artworkId); await deselect.ExecuteNonQueryAsync(ct);
-        await using var select = new NpgsqlCommand("UPDATE game_artwork SET selected=true,data=jsonb_set(data,'{selected}','true'::jsonb),updated_at=now() WHERE game_id=$1 AND id=$2", connection, transaction);
-        Add(select, gameId, artworkId); await select.ExecuteNonQueryAsync(ct);
+        // An operator's choice is a manual verification: it leaves the review queue and automatic
+        // enrichment never replaces it on a later run.
+        await using var select = new NpgsqlCommand("""
+            UPDATE game_artwork SET selected=true,
+                data=CASE WHEN $3 THEN data || jsonb_build_object('selected',true,'verificationStatus',$4::int)
+                     ELSE jsonb_set(data,'{selected}','true'::jsonb) END,
+                updated_at=now()
+            WHERE game_id=$1 AND id=$2 RETURNING data
+            """, connection, transaction);
+        Add(select, gameId, artworkId, operatorActor is not null, (int)ArtworkVerificationStatus.ManuallyVerified);
+        var afterJson = await select.ExecuteScalarAsync(ct) as string;
+        if (operatorActor is not null)
+        {
+            var audit = new AuditEvent(Guid.NewGuid(), operatorActor, "ArtworkSelected", "GameArtwork", artworkId,
+                beforeJson, afterJson, Guid.NewGuid(), DateTimeOffset.UtcNow);
+            await using var insertAudit = new NpgsqlCommand("INSERT INTO audit_events(id,data,created_at) VALUES($1,$2,$3)", connection, transaction);
+            Add(insertAudit, audit.Id, Json(audit), audit.CreatedAt);
+            await insertAudit.ExecuteNonQueryAsync(ct);
+        }
         await transaction.CommitAsync(ct);
     }
-    public Task<IReadOnlyList<GameArtwork>> ListArtworkNeedingReviewAsync(CancellationToken ct) =>
-        ListJsonAsync<GameArtwork>("SELECT DISTINCT ON (game_id,coalesce(data->>'platform','')) data FROM game_artwork WHERE quality_score<80 OR data->>'verificationStatus' IN ('0','3') ORDER BY game_id,coalesce(data->>'platform',''),selected DESC,quality_score,updated_at DESC LIMIT 1000", ct);
-    public async Task<IReadOnlyList<ArtworkReviewItem>> ListArtworkReviewItemsAsync(CancellationToken ct)
+
+    /// <summary>
+    /// Whether a game_artwork row needs an operator's eye. Only the cover a game actually shows counts:
+    /// a losing candidate's low score is not a problem to review, and a cover an operator chose or
+    /// uploaded (ManuallyVerified) is settled.
+    /// </summary>
+    private const string ArtworkNeedsReviewPredicate =
+        "selected AND coalesce(data->>'verificationStatus','')<>'2' AND (quality_score<80 OR data->>'verificationStatus' IN ('0','3'))";
+
+    public Task<IReadOnlyList<GameArtwork>> ListArtworkNeedingReviewAsync(CancellationToken ct, int offset = 0, int limit = 1000) =>
+        ListJsonAsync<GameArtwork>($"""
+            SELECT data FROM (
+                SELECT DISTINCT ON (game_id,coalesce(data->>'platform','')) game_id,coalesce(data->>'platform','') AS platform_key,data
+                FROM game_artwork WHERE {ArtworkNeedsReviewPredicate}
+                ORDER BY game_id,coalesce(data->>'platform',''),quality_score,updated_at DESC) review
+            ORDER BY game_id,platform_key OFFSET $1 LIMIT $2
+            """, ct, Math.Max(0, offset), Math.Clamp(limit, 1, 1000));
+    public async Task<IReadOnlyList<ArtworkReviewItem>> ListArtworkReviewItemsAsync(CancellationToken ct, int offset = 0, int limit = 250)
     {
-        const string sql = "SELECT DISTINCT ON (ga.game_id,coalesce(ga.data->>'platform','')) ga.game_id,g.title,ga.data FROM game_artwork ga JOIN games g ON g.id=ga.game_id WHERE ga.quality_score<80 OR ga.data->>'verificationStatus' IN ('0','3') ORDER BY ga.game_id,coalesce(ga.data->>'platform',''),ga.selected DESC,ga.quality_score,ga.updated_at DESC LIMIT 250";
+        var sql = $"""
+            SELECT ga.game_id,g.title,ga.data FROM (
+                SELECT DISTINCT ON (game_id,coalesce(data->>'platform','')) game_id,coalesce(data->>'platform','') AS platform_key,data
+                FROM game_artwork WHERE {ArtworkNeedsReviewPredicate}
+                ORDER BY game_id,coalesce(data->>'platform',''),quality_score,updated_at DESC) ga
+            JOIN games g ON g.id=ga.game_id
+            ORDER BY ga.game_id,ga.platform_key OFFSET $1 LIMIT $2
+            """;
         await using var command = dataSource.CreateCommand(sql);
+        Add(command, Math.Max(0, offset), Math.Clamp(limit, 1, 1000));
         var result = new List<ArtworkReviewItem>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct)) result.Add(new(reader.GetGuid(0), reader.GetString(1), Deserialize<GameArtwork>(reader.GetString(2))));
@@ -1874,6 +2481,36 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         var job = new BackgroundJob(Guid.NewGuid(), kind, JobState.Queued, payloadJson, 0, null, 0, 3, now, now, now);
         await ExecuteAsync("INSERT INTO jobs(id,kind,state,payload,data,idempotency_key,scheduled_at) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7)", ct,
             job.Id, kind, job.State.ToString(), payloadJson, Json(job), DbValue(idempotencyKey), now);
+        return job;
+    }
+    public async Task<BackgroundJob> EnqueueJobUnlessActiveAsync(string kind, string payloadJson, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // Serialise concurrent requests for the same kind so two clicks cannot queue two runs.
+        await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtext('ludarium:job:' || $1))", connection, transaction))
+        {
+            gate.Parameters.Add(new NpgsqlParameter { Value = kind, NpgsqlDbType = NpgsqlDbType.Text });
+            await gate.ExecuteNonQueryAsync(ct);
+        }
+        await using (var active = new NpgsqlCommand(
+            "SELECT data FROM jobs WHERE kind=$1 AND state IN ('Queued','Leased') AND data IS NOT NULL ORDER BY scheduled_at LIMIT 1", connection, transaction))
+        {
+            active.Parameters.Add(new NpgsqlParameter { Value = kind, NpgsqlDbType = NpgsqlDbType.Text });
+            if (await active.ExecuteScalarAsync(ct) is string existing)
+            {
+                await transaction.CommitAsync(ct);
+                return Deserialize<BackgroundJob>(existing);
+            }
+        }
+        var now = DateTimeOffset.UtcNow;
+        var job = new BackgroundJob(Guid.NewGuid(), kind, JobState.Queued, payloadJson, 0, null, 0, 3, now, now, now);
+        await using (var insert = new NpgsqlCommand("INSERT INTO jobs(id,kind,state,payload,data,idempotency_key,scheduled_at) VALUES($1,$2,$3,$4::jsonb,$5,NULL,$6)", connection, transaction))
+        {
+            Add(insert, job.Id, kind, job.State.ToString(), payloadJson, Json(job), now);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
         return job;
     }
     public async Task<BackgroundJob?> LeaseJobAsync(string worker, TimeSpan lease, CancellationToken ct)
@@ -1964,6 +2601,11 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
             AuditRetentionDays = Math.Clamp(settings.AuditRetentionDays, 90, 3650),
             ExportRetentionDays = Math.Clamp(settings.ExportRetentionDays, 1, 365),
             DefaultPageSize = Math.Clamp(settings.DefaultPageSize, 20, 200),
+            BackupIntervalHours = Math.Clamp(settings.BackupIntervalHours, 0, 168),
+            BackupRetentionCount = Math.Clamp(settings.BackupRetentionCount, 1, 90),
+            HashRateMegabytesPerSecond = Math.Clamp(settings.HashRateMegabytesPerSecond, 0, 2000),
+            MaintenanceWindowStartHour = Math.Clamp(settings.MaintenanceWindowStartHour, 0, 23),
+            MaintenanceWindowEndHour = Math.Clamp(settings.MaintenanceWindowEndHour, 0, 23),
             Version = current.Version + 1,
             UpdatedAt = DateTimeOffset.UtcNow
         };
@@ -2081,5 +2723,24 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         Span<byte> input = stackalloc byte[32]; left.TryWriteBytes(input[..16]); right.TryWriteBytes(input[16..]);
         return new Guid(System.Security.Cryptography.SHA256.HashData(input)[..16]);
     }
-    private static void Add(NpgsqlCommand cmd, params object[] values) { foreach (var value in values) { var p = cmd.Parameters.Add(new NpgsqlParameter { Value = value }); if (value is string s && (s.StartsWith('{') || s.StartsWith('['))) p.NpgsqlDbType = NpgsqlDbType.Jsonb; } }
+    private static void Add(NpgsqlCommand cmd, params object[] values) { foreach (var value in values) { var p = cmd.Parameters.Add(new NpgsqlParameter { Value = value }); if (value is string s && IsJsonDocument(s)) p.NpgsqlDbType = NpgsqlDbType.Jsonb; } }
+
+    /// <summary>
+    /// Whether a string parameter is a serialized document bound for a jsonb column. Looking only at
+    /// the first character bound a library path or title such as "[BIOS] ..." or "[Hack] ..." as
+    /// JSON, which PostgreSQL rejected and which failed the whole scan.
+    /// </summary>
+    private static bool IsJsonDocument(string value)
+    {
+        if (value.Length < 2 || !(value[0] == '{' && value[^1] == '}' || value[0] == '[' && value[^1] == ']')) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(value);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 }

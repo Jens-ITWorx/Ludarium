@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languageStorageKey, useLocaleDocument } from "../../i18n/locale";
 import { Attention } from "./Attention";
@@ -212,7 +212,7 @@ describe("Attention review lifecycle", () => {
 
     render(<Attention section="decisions" refreshStatus={vi.fn()} />);
 
-    expect(await screen.findByText(/201 review records are consolidated into 501 matching grouped causes/)).toBeInTheDocument();
+    expect(await screen.findByText(/201 review records in 501 grouped causes./)).toBeInTheDocument();
     expect(screen.getByText("Complete filtered view.")).toBeInTheDocument();
     expect(screen.getByText(/Page 1 of 11 · 501 grouped causes/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
@@ -248,5 +248,80 @@ describe("Attention review lifecycle", () => {
     await waitFor(() => expect(screen.getAllByText("Controleer de bijbehorende bestanden met een scan").length).toBeGreaterThan(0));
     expect(screen.getByText(/Deze actie geldt uitsluitend voor 1 item-id/)).toBeInTheDocument();
     expect(screen.getAllByText(/ps5\/example\/\*/).length).toBeGreaterThan(0);
+  });
+
+  it("resolves a non-Unknown group with an optional note after confirmation, with undo", async () => {
+    let open = true;
+    const refreshStatus = vi.fn();
+    const openReview = { ...review, state: "Open", resolution: null };
+    apiMock.mockImplementation((path: string, options?: { body?: string }) => {
+      if (path === undefined) return Promise.resolve(undefined);
+      if (path === "/review-items?state=Open&page=1&pageSize=200")
+        return Promise.resolve({ items: open ? [openReview] : [], page: 1, pageSize: 200, total: open ? 1 : 0 });
+      if (path.startsWith("/review-group-items?state=Open")) return Promise.resolve(groupPage(open ? [group] : []));
+      if (path === "/system/health") return Promise.resolve(health);
+      if (path === "/system/status") return Promise.resolve(status);
+      if (path === "/review-groups/resolve") {
+        expect(JSON.parse(options?.body ?? "{}")).toEqual({ ids: ["review-1"], expectedCount: 1, resolution: "Companion files restored by hand" });
+        open = false;
+        return Promise.resolve({ id: "operation-resolve" });
+      }
+      if (path === "/review-operations/operation-resolve/undo") {
+        open = true;
+        return Promise.resolve(undefined);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(<Attention section="decisions" refreshStatus={refreshStatus} />);
+    fireEvent.click(await screen.findByRole("button", { name: /completeness/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve group" }));
+    // Nothing is sent before the operator confirms.
+    expect(apiMock).not.toHaveBeenCalledWith("/review-groups/resolve", expect.anything());
+    const dialog = await screen.findByRole("alertdialog", { name: "Resolve this group?" });
+    fireEvent.change(within(dialog).getByLabelText("Note (optional)"), { target: { value: "Companion files restored by hand" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Resolve group" }));
+
+    expect(await screen.findByText("Decision resolved.")).toBeInTheDocument();
+    expect(refreshStatus).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("button", { name: /completeness/i })).toBeInTheDocument();
+  });
+
+  it("relies on the server's age filter instead of re-filtering on the oldest record", async () => {
+    const longRunning = { ...group, oldestAt: "2020-01-01T00:00:00Z", newestAt: new Date().toISOString() };
+    const requested: string[] = [];
+    apiMock.mockImplementation((path: string) => {
+      if (path === undefined) return Promise.resolve(undefined);
+      if (path.startsWith("/review-items?state=Open")) return Promise.resolve({ items: [], page: 1, pageSize: 200, total: 1 });
+      if (path.startsWith("/review-group-items?state=Open")) {
+        requested.push(path);
+        return Promise.resolve(groupPage([longRunning]));
+      }
+      if (path === "/system/health") return Promise.resolve(health);
+      if (path === "/system/status") return Promise.resolve(status);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(<Attention section="decisions" refreshStatus={vi.fn()} />);
+    await screen.findByRole("button", { name: /completeness/i });
+    fireEvent.change(screen.getByLabelText("Age"), { target: { value: "week" } });
+    await waitFor(() => expect(requested.some((path) => new URLSearchParams(path.split("?")[1]).has("since"))).toBe(true));
+    // The group's newest record is recent, so the server returned it and it stays listed.
+    expect(await screen.findByRole("button", { name: /completeness/i })).toBeInTheDocument();
+  });
+
+  it("treats a group page without items as empty instead of failing to render", async () => {
+    apiMock.mockImplementation((path: string) => {
+      if (path === undefined) return Promise.resolve(undefined);
+      if (path.startsWith("/review-items?state=Open")) return Promise.resolve({ page: 1, pageSize: 200, total: 0 });
+      if (path.startsWith("/review-group-items?state=Open")) return Promise.resolve({ page: 1, pageSize: 50, total: 0 });
+      if (path === "/system/health") return Promise.resolve(health);
+      if (path === "/system/status") return Promise.resolve(status);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(<Attention section="decisions" refreshStatus={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "No actions waiting" })).toBeInTheDocument();
   });
 });

@@ -36,6 +36,62 @@ public sealed class SwitchLaunchPolicyTests
     }
 
     [Fact]
+    public void Switch2IsItsOwnFamilyWithItsOwnPlayer()
+    {
+        var family = SwitchFamily.Switch2;
+
+        Assert.Equal("switch2", family.Platform);
+        Assert.Same(NativeRemotePlayerRegistry.Switch2, family.Player);
+        Assert.Equal("Eglantine", family.Player.Emulator);
+        Assert.Contains("switch2", NativeRemotePlayerRegistry.Platforms);
+        Assert.Equal("Kart/Mario Kart World [0100000000990000][v0].xci",
+            SwitchLaunchPolicy.ToRuntimePath("roms/switch 2/Kart/Mario Kart World [0100000000990000][v0].xci", "roms/switch 2", family));
+    }
+
+    [Fact]
+    public void Switch2StartsAUniqueNupBundleButSwitchNeverDoes()
+    {
+        var nup = Candidate("Zelda [0400486024DEC000][v131072].nup", 25_622_267_860);
+
+        Assert.Same(nup, SwitchLaunchPolicy.SelectBaseGame([nup], SwitchFamily.Switch2));
+        Assert.Null(SwitchLaunchPolicy.SelectBaseGame([nup]));
+        Assert.Contains(".nup", NativeRemotePlayerRegistry.Switch2.Extensions);
+        Assert.DoesNotContain(".nup", NativeRemotePlayerRegistry.Switch.Extensions);
+    }
+
+    [Fact]
+    public void ANupWithoutAVersionTagIsStillItsBaseGameButTwoCopiesStayAmbiguous()
+    {
+        // Real dump names: Eglantine NUPs often carry only the title id.
+        var mario = Candidate("Super Mario Bros Wonders Switch 2 Edition NUP Base Game/Super Mario Bros Wonders Switch 2 Edition [010015100B514000].nup", 8_896_026_108);
+        var update = Candidate("Update [010015100B514800].nup", 900_000_000);
+        var yoshi = Candidate("Yoshi/Yoshi and the Mysterious Book [0400245021D2C000].nup", 40_997_394_289);
+        var yoshiCopy = Candidate("Yoshi/Copy/Yoshi and the Mysterious Book [0400245021D2C000].nup", 40_997_394_289);
+
+        Assert.Same(mario, SwitchLaunchPolicy.SelectBaseGame([mario, update], SwitchFamily.Switch2));
+        Assert.Null(SwitchLaunchPolicy.SelectBaseGame([update], SwitchFamily.Switch2));
+        Assert.Null(SwitchLaunchPolicy.SelectBaseGame([yoshi, yoshiCopy], SwitchFamily.Switch2));
+        Assert.Equal(NativeRemotePlayState.AmbiguousMapping, SwitchLaunchPolicy.EvaluateCapability(
+            Guid.NewGuid(), true, true, true, [yoshi, yoshiCopy], family: SwitchFamily.Switch2).State);
+    }
+
+    [Fact]
+    public void Switch2CapabilityNamesEglantineAndTheSwitch2Platform()
+    {
+        var game = Guid.NewGuid();
+        var ready = SwitchLaunchPolicy.EvaluateCapability(game, true, true, true,
+            [Candidate("Mario Kart World [0100000000990000][v0].xci", 20_000_000_000)], family: SwitchFamily.Switch2);
+        var wrong = SwitchLaunchPolicy.EvaluateCapability(game, false, true, true, [], family: SwitchFamily.Switch2);
+        var keys = SwitchLaunchPolicy.EvaluateCapability(game, true, true, false, [], family: SwitchFamily.Switch2);
+
+        Assert.True(ready.Available);
+        Assert.Equal("switch2", ready.Platform);
+        Assert.Contains("Eglantine", ready.Message);
+        Assert.Contains("Switch 2", wrong.Message);
+        Assert.Contains("Switch 2", keys.Message);
+    }
+
+    [Fact]
     public void CapabilityIsAvailableOnlyForOneQualifiedBaseGame()
     {
         var gameId = Guid.NewGuid();

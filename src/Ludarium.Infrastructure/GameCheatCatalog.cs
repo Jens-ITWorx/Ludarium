@@ -48,7 +48,7 @@ public sealed partial class GameCheatCatalog : IDisposable
         this.root = Path.GetFullPath(root);
         indexPath = Path.Combine(this.root, $"libretro-{Version}-{Commit[..12]}.json");
         ownsClient = client is null;
-        this.client = client ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        this.client = client ?? new HttpClient(OutboundHttp.CreateHandler())
         {
             Timeout = TimeSpan.FromSeconds(30)
         };
@@ -72,7 +72,15 @@ public sealed partial class GameCheatCatalog : IDisposable
     {
         if (!PlatformFolders.TryGetValue(platform, out var folder))
             return Unavailable("UnsupportedPlatform", "Automatic cheats are not integrated for this player yet.");
-        var entries = await LoadIndexAsync(false, ct) ?? await LoadIndexAsync(true, ct) ?? [];
+        IReadOnlyList<CheatIndexEntry> entries;
+        try
+        {
+            entries = await LoadIndexAsync(false, ct) ?? await LoadIndexAsync(true, ct) ?? [];
+        }
+        catch (Exception exception) when (IsSourceFailure(exception, ct))
+        {
+            return Unavailable("SourceUnavailable", "The Libretro cheat database could not be reached.");
+        }
         var wanted = GameArtworkEnricher.Normalize(title);
         var matches = entries.Where(entry => entry.Folder.Equals(folder, StringComparison.OrdinalIgnoreCase) &&
             GameArtworkEnricher.Normalize(Path.GetFileNameWithoutExtension(entry.Path)).Equals(wanted, StringComparison.Ordinal))
@@ -84,7 +92,14 @@ public sealed partial class GameCheatCatalog : IDisposable
 
         var entry = matches[0];
         var cachePath = Path.Combine(root, "files", entry.Sha + ".cht");
-        if (!File.Exists(cachePath)) await DownloadCheatAsync(entry, cachePath, ct);
+        try
+        {
+            if (!File.Exists(cachePath)) await DownloadCheatAsync(entry, cachePath, ct);
+        }
+        catch (Exception exception) when (IsSourceFailure(exception, ct))
+        {
+            return Unavailable("SourceUnavailable", "The Libretro cheat database could not be reached.");
+        }
         var length = new FileInfo(cachePath).Length;
         if (length is <= 0 or > MaximumCheatBytes)
             return Unavailable("Invalid", "The matched cheat file failed its bounded size check.");
@@ -93,6 +108,11 @@ public sealed partial class GameCheatCatalog : IDisposable
             ? Unavailable("Empty", "The matched cheat file did not contain usable codes.")
             : new(true, "Available", $"{cheats.Count} cheats matched by exact platform and title.", Source, Version, cheats);
     }
+
+    /// <summary>Cheats are optional, and Ludarium works offline, so a failing source only means no cheats.</summary>
+    private static bool IsSourceFailure(Exception exception, CancellationToken ct) =>
+        exception is HttpRequestException or InvalidDataException or JsonException ||
+        (exception is OperationCanceledException && !ct.IsCancellationRequested);
 
     public static IReadOnlyList<GameCheat> Parse(string content)
     {

@@ -31,8 +31,7 @@ public static class BrowserPlayPolicy
             // completed the real bundled core in the browser. Keep future mappings here so they
             // remain explicit and fail closed until that evidence exists.
             ["nes"] = new("nes", "fceumm", false, Set(".nes"), true),
-            ["snes"] = new("snes", "snes9x", false, Set(".sfc"), true,
-                CandidateExtensions: Set(".smc")),
+            ["snes"] = new("snes", "snes9x", false, Set(".sfc", ".smc"), true),
             ["gb"] = new("gb", "gambatte", false, Set(".gb"), true),
             ["gbc"] = new("gbc", "gambatte", false, Set(".gbc"), true),
             ["gba"] = new("gba", "mgba", false, Set(".gba"), true),
@@ -40,9 +39,10 @@ public static class BrowserPlayPolicy
             ["nds"] = new("nds", "melonds", true, Set(".nds"), true),
             // A CUE sheet stands for its whole disc set; Ludarium streams the sheet and its tracks
             // together as one archive, so the size limit applies to the resolved set, not to the sheet.
-            // EmulatorJS mounts that archive, but the delivery has not completed a live fixture yet.
-            ["psx"] = new("psx", "pcsx_rearmed", true, Set(".chd"), true,
-                4L * 1024 * 1024 * 1024, Set(".pbp", ".cue", ".m3u")),
+            // EmulatorJS mounts that archive; a one-disc set has completed the live gate, a playlist has not.
+            ["psx"] = new("psx", "pcsx_rearmed", true, Set(".chd", ".cue"), true,
+                4L * 1024 * 1024 * 1024, Set(".pbp", ".m3u")),
+            // A synthetic UMD image started but never reached a state the core could serialize.
             ["psp"] = new("psp", "ppsspp", true, Set(".pbp"), true,
                 CandidateExtensions: Set(".iso", ".cso")),
             // Play!.js range-reads the session content as a raw block device and boots it as an ISO,
@@ -129,16 +129,29 @@ public static class BrowserPlayPolicy
     /// Descriptors outrank what they describe, most general first: a playlist stands for the whole
     /// game, a CUE sheet for one disc, and the track files for neither. Without that order a
     /// multi-disc game looks ambiguous, because every disc and track is linked to the same game.
-    /// Two playlists, two sheets, or two unrelated playable files stay deliberately unresolvable —
-    /// Ludarium must never guess which disc to load.
+    /// Two playlists, two different sheets, or two unrelated playable files stay deliberately
+    /// unresolvable — Ludarium must never guess which disc to load. Byte-identical copies of one disc
+    /// are not a choice: they all play the same, so the first path is taken.
     /// </remarks>
     public static BrowserPlayCandidate? SelectCandidate(IReadOnlyList<BrowserPlayCandidate> candidates)
     {
         var playlists = candidates.Where(candidate => IsPlaylist(candidate.RelativePath)).ToArray();
         if (playlists.Length > 0) return playlists.Length == 1 ? playlists[0] : null;
         var sheets = candidates.Where(candidate => IsCueSheet(candidate.RelativePath)).ToArray();
-        if (sheets.Length > 0) return sheets.Length == 1 ? sheets[0] : null;
-        return candidates.Count == 1 ? candidates[0] : null;
+        if (sheets.Length > 0)
+        {
+            if (sheets.Length == 1) return sheets[0];
+            var identity = sheets[0].SetIdentity;
+            return identity is not null && sheets.All(sheet => sheet.SetIdentity == identity)
+                ? sheets.OrderBy(sheet => sheet.RelativePath, StringComparer.Ordinal).First()
+                : null;
+        }
+        if (candidates.Count == 0) return null;
+        // The same file in two folders plays the same, so it is not a choice either.
+        var hash = candidates[0].Sha256;
+        return candidates.Count == 1 || (hash is not null && candidates.All(candidate => candidate.Sha256 == hash))
+            ? candidates.OrderBy(candidate => candidate.RelativePath, StringComparer.Ordinal).First()
+            : null;
     }
 
     public static string SafeFileName(string relativePath) => Path.GetFileName(relativePath.Replace('\\', '/'));

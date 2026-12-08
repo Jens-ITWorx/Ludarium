@@ -3,6 +3,8 @@ import { api, apiBlob, platformName } from "../api/client";
 import type { Artifact, Game, Page, PlatformSummary, Release } from "../api/types";
 import { href } from "../app/routes";
 import { Icon } from "./Icon";
+import { inertOutside, trapTab } from "./modal";
+import { countOf } from "../i18n/format";
 import { normalizeCoverPlatform, selectCoverPlatform } from "./retailCover";
 
 type Result = {
@@ -36,11 +38,12 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
 
   useEffect(() => {
     if (!open) return;
+    const restore = dialog.current ? inertOutside(dialog.current) : () => undefined;
     setTimeout(() => input.current?.focus(), 0);
     api<PlatformSummary[]>("/platforms").then(setPlatforms).catch(() => setPlatforms([]));
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = previousOverflow; };
+    return () => { document.body.style.overflow = previousOverflow; restore(); };
   }, [open]);
 
   useEffect(() => {
@@ -119,15 +122,7 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
   };
 
   const keyboard = (event: React.KeyboardEvent) => {
-    if (event.key === "Tab" && dialog.current) {
-      const focusable = [...dialog.current.querySelectorAll<HTMLElement>("input,button:not([disabled])")];
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      return;
-    }
+    if (event.key === "Tab") { trapTab(event, dialog.current); return; }
     if (!results.length) return;
     if (event.key === "ArrowDown") { event.preventDefault(); setActive((index) => (index + 1) % results.length); }
     else if (event.key === "ArrowUp") { event.preventDefault(); setActive((index) => (index - 1 + results.length) % results.length); }
@@ -137,6 +132,8 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
   };
 
   const expanded = q.trim().length >= 2 && !busy && results.length > 0;
+  const announcement = q.trim().length < 2 ? "" : busy ? "Searching…"
+    : results.length ? `${countOf(results.length, "result", "results")} found` : "No matching games, platforms or files.";
   const groups = [...new Set(results.map((result) => result.group))];
 
   return (
@@ -167,9 +164,9 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
           {q.trim().length < 2 ? (
             <p>Type at least two characters. Paste a hash to find an exact file.</p>
           ) : busy ? (
-            <p role="status">Searching…</p>
+            <p>Searching…</p>
           ) : !results.length ? (
-            <p role="status">No matching games, platforms or files.</p>
+            <p>No matching games, platforms or files.</p>
           ) : (
             groups.map((group) => (
               <div className="result-group" role="group" aria-label={group} key={group}>
@@ -197,6 +194,8 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
             ))
           )}
         </div>
+        {/* Always mounted, so a screen reader hears each new count instead of a region appearing. */}
+        <p className="visually-hidden" role="status" aria-live="polite">{announcement}</p>
         <p className="search-hint" aria-hidden="true">↑↓ to choose · Enter to open · Esc to close</p>
       </section>
     </div>

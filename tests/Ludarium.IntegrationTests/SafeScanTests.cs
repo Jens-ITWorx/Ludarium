@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.IO.Compression;
 using Ludarium.Application;
@@ -234,9 +235,10 @@ public sealed class SafeScanTests
 
     private static string Manifest(string root) => string.Join('|', Directory.GetFiles(root).Order().Select(x => Path.GetFileName(x) + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(x)))));
 
-    private sealed class MemoryStore : ILudariumStore
+    internal sealed class MemoryStore : ILudariumStore
     {
-        private readonly Dictionary<Guid, LibraryRoot> libraries = []; private readonly Dictionary<Guid, ScanRun> scans = []; private readonly Dictionary<Guid, Artifact> artifacts = []; private readonly Dictionary<Guid, Bundle> bundles = []; private readonly Dictionary<Guid, ReviewItem> reviews = []; private readonly Dictionary<Guid, IReadOnlyList<ArchiveMember>> archiveMembers = []; private readonly List<Finding> findings = []; private readonly List<BackgroundJob> jobs = [];
+        private readonly Dictionary<Guid, LibraryRoot> libraries = []; private readonly ConcurrentDictionary<Guid, ScanRun> scans = [];
+        public int ScanWrites; private readonly Dictionary<Guid, Artifact> artifacts = []; private readonly Dictionary<Guid, Bundle> bundles = []; private readonly Dictionary<Guid, ReviewItem> reviews = []; private readonly Dictionary<Guid, IReadOnlyList<ArchiveMember>> archiveMembers = []; private readonly List<Finding> findings = []; private readonly List<BackgroundJob> jobs = [];
         private OperationalSettings settings = OperationalSettings.Defaults;
         public Task InitializeAsync(CancellationToken c) => Task.CompletedTask;
         public Task<int> GetSchemaVersionAsync(CancellationToken c) => Task.FromResult(PostgresStore.CurrentSchemaVersion);
@@ -247,13 +249,43 @@ public sealed class SafeScanTests
         public Task<ScanRun> CreateScanAsync(Guid libraryId, ScanMode mode, string? key, CancellationToken c) { var existing = scans.Values.FirstOrDefault(x => x.Checkpoint == "key:" + key); if (existing is not null) return Task.FromResult(existing); var s = new ScanRun(Guid.NewGuid(), libraryId, mode, ScanState.Queued, "Queued", 0, null, 0, null, "key:" + key, false, DateTimeOffset.UtcNow); scans[s.Id] = s; return Task.FromResult(s); }
         public Task<IReadOnlyList<ScanRun>> ListScansAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<ScanRun>>(scans.Values.ToArray());
         public Task<ScanRun?> GetScanAsync(Guid id, CancellationToken c) => Task.FromResult(scans.GetValueOrDefault(id));
-        public Task UpdateScanAsync(ScanRun s, CancellationToken c) { scans[s.Id] = s; return Task.CompletedTask; }
-        public Task UpsertArtifactAsync(Artifact a, ContentBlob? b, IReadOnlyList<Evidence> e, CancellationToken c) { artifacts[a.Id] = a; return Task.CompletedTask; }
+        public Task UpdateScanAsync(ScanRun s, CancellationToken c) { Interlocked.Increment(ref ScanWrites); scans[s.Id] = s; return Task.CompletedTask; }
+        public Task UpsertArtifactAsync(Artifact a, ContentBlob? b, IReadOnlyList<Evidence> e, CancellationToken c) { artifacts[a.Id] = a; EvidenceFor(a.Id).AddRange(e); return Task.CompletedTask; }
+        public ConcurrentDictionary<Guid, List<Evidence>> Evidence { get; } = new();
+        public List<Evidence> EvidenceFor(Guid artifactId) => Evidence.GetOrAdd(artifactId, _ => []);
         public Task MarkArtifactIgnoredAsync(Guid id, long version, Evidence evidence, CancellationToken c) { artifacts[id] = artifacts[id] with { State = ArtifactState.Ignored, MediaType = MediaType.SupportFile, Platform = null, Version = version }; return Task.CompletedTask; }
         public Task<ArtifactOverride?> GetArtifactOverrideAsync(Guid artifactId, CancellationToken c) => Task.FromResult<ArtifactOverride?>(null);
-        public Task<Artifact?> FindByPathAsync(Guid l, string p, CancellationToken c) => Task.FromResult(artifacts.Values.FirstOrDefault(x => x.LibraryId == l && x.RelativePath.Equals(p, StringComparison.OrdinalIgnoreCase)));
+        public Task<Artifact?> FindByPathAsync(Guid l, string p, CancellationToken c) => Task.FromResult(artifacts.Values.FirstOrDefault(x => x.LibraryId == l && x.RelativePath.Equals(p, StringComparison.Ordinal)));
         public Task<Artifact?> FindByHashAsync(Guid l, long z, string h, CancellationToken c) => Task.FromResult(artifacts.Values.FirstOrDefault(x => x.LibraryId == l && x.Size == z && x.Sha256 == h));
-        public Task<long> MarkMissingExceptAsync(Guid l, IReadOnlySet<string> paths, DateTimeOffset at, CancellationToken c) { var missing = artifacts.Values.Where(x => x.LibraryId == l && x.State == ArtifactState.Present && !paths.Contains(x.RelativePath)).ToArray(); foreach (var a in missing) artifacts[a.Id] = a with { State = ArtifactState.Missing }; return Task.FromResult((long)missing.Length); }
+        private IEnumerable<Artifact> Unhashed() => artifacts.Values.Where(x => x.Sha256 is null && x.State == ArtifactState.Present &&
+            libraries.GetValueOrDefault(x.LibraryId)?.Enabled == true);
+        public Task<IReadOnlyList<Artifact>> ListUnhashedArtifactsAsync(Guid after, int limit, CancellationToken c) =>
+            Task.FromResult<IReadOnlyList<Artifact>>(Unhashed().Where(x => x.Id.CompareTo(after) > 0).OrderBy(x => x.Id).Take(limit).ToArray());
+        public Task<RetentionResult> ApplyRetentionAsync(DateTimeOffset reviewCutoff, DateTimeOffset auditCutoff, CancellationToken c)
+        {
+            var stale = reviews.Values.Where(item => item.State == ReviewState.Resolved &&
+                item.Resolution?.StartsWith(ReviewIdentity.SystemResolutionPrefix, StringComparison.Ordinal) == true &&
+                (item.ResolvedAt ?? item.CreatedAt) < reviewCutoff).Select(item => item.Id).ToArray();
+            foreach (var id in stale) reviews.Remove(id);
+            return Task.FromResult(new RetentionResult(stale.Length, 0, 0, 0));
+        }
+        public Task<(long Count, long Bytes)> CountUnhashedArtifactsAsync(CancellationToken c) =>
+            Task.FromResult(((long)Unhashed().Count(), Unhashed().Sum(x => x.Size)));
+        public Task<long> MarkMissingExceptAsync(Guid l, IReadOnlySet<string> paths, DateTimeOffset at, CancellationToken c)
+        {
+            // PostgreSQL compares the observed paths exactly (relative_path = ANY), whatever comparer
+            // the caller's set uses; the fake does the same.
+            var observed = new HashSet<string>(paths, StringComparer.Ordinal);
+            var missing = artifacts.Values.Where(x => x.LibraryId == l && x.State == ArtifactState.Present && !observed.Contains(x.RelativePath)).ToArray();
+            foreach (var a in missing)
+            {
+                artifacts[a.Id] = a with { State = ArtifactState.Missing };
+                var reviewId = ReviewIdentity.UnknownContent(a.Id);
+                if (reviews.TryGetValue(reviewId, out var review) && review.State == ReviewState.Open && review.Reason == "Unknown content")
+                    reviews[reviewId] = review with { State = ReviewState.Resolved, Resolution = ReviewIdentity.SystemMissing, ResolvedAt = at };
+            }
+            return Task.FromResult((long)missing.Length);
+        }
         public Task<Page<Artifact>> SearchArtifactsAsync(string? q, int p, int z, CancellationToken c) { var x = artifacts.Values.Where(a => q is null || a.RelativePath.Contains(q, StringComparison.OrdinalIgnoreCase)).ToArray(); return Task.FromResult(new Page<Artifact>(x, p, z, x.Length)); }
         public Task<ArtifactDetails?> GetArtifactDetailsAsync(Guid id, CancellationToken c) => Task.FromResult<ArtifactDetails?>(null);
         public Task<DashboardSummary> GetDashboardSummaryAsync(CancellationToken c) => Task.FromResult(new DashboardSummary(libraries.Count, artifacts.Count, artifacts.Count, 0, 0, bundles.Count, artifacts.Values.Sum(x => x.Size), artifacts.Values.LongCount(x => x.Sha256 is not null), artifacts.Values.LongCount(x => x.MediaType != MediaType.Unknown), artifacts.Values.LongCount(x => x.MediaType == MediaType.Unknown), artifacts.Values.LongCount(x => x.State == ArtifactState.Missing), 0, 0, reviews.Values.LongCount(x => x.State != ReviewState.Resolved), findings.LongCount(x => x.Severity == Severity.Critical), scans.Values.LongCount(x => x.State is not (ScanState.Completed or ScanState.Failed or ScanState.Cancelled)), 0));
@@ -274,7 +306,51 @@ public sealed class SafeScanTests
         public Task<IReadOnlyList<ArchiveMember>> ListArchiveMembersAsync(Guid artifactId, CancellationToken c) => Task.FromResult(archiveMembers.GetValueOrDefault(artifactId) ?? []);
         public Task AddBundleAsync(Bundle b, CancellationToken c) { bundles[b.Id] = b; return Task.CompletedTask; }
         public Task<IReadOnlyList<Bundle>> ListBundlesAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<Bundle>>(bundles.Values.ToArray());
-        public Task AddReviewAsync(ReviewItem r, CancellationToken c) { reviews.TryAdd(r.Id, r); return Task.CompletedTask; }
+        public Task AddReviewAsync(ReviewItem r, CancellationToken c)
+        {
+            if (!reviews.TryAdd(r.Id, r) && r.State == ReviewState.Open && reviews[r.Id] is { State: ReviewState.Resolved } existing &&
+                existing.Resolution?.StartsWith(ReviewIdentity.SystemResolutionPrefix, StringComparison.Ordinal) == true)
+                reviews[r.Id] = r with { CreatedAt = existing.CreatedAt };
+            return Task.CompletedTask;
+        }
+        public Task<bool> ResolveSystemReviewAsync(Guid id, string resolution, CancellationToken c)
+        {
+            if (!reviews.TryGetValue(id, out var review) || review.State != ReviewState.Open) return Task.FromResult(false);
+            reviews[id] = review with { State = ReviewState.Resolved, Resolution = resolution, ResolvedAt = DateTimeOffset.UtcNow };
+            return Task.FromResult(true);
+        }
+        public Task<int> ResolveSettledUnknownContentReviewsAsync(Guid libraryId, CancellationToken c)
+        {
+            var resolved = 0;
+            foreach (var review in reviews.Values.Where(r => r.State == ReviewState.Open && r.Reason == "Unknown content").ToArray())
+            {
+                var artifact = artifacts.Values.FirstOrDefault(a => a.LibraryId == libraryId && review.PayloadJson.Contains(a.Id.ToString(), StringComparison.OrdinalIgnoreCase));
+                if (artifact is null || !(artifact.State == ArtifactState.Ignored || (artifact.State == ArtifactState.Present && artifact.MediaType != MediaType.Unknown))) continue;
+                reviews[review.Id] = review with
+                {
+                    State = ReviewState.Resolved,
+                    Resolution = artifact.State == ArtifactState.Ignored ? ReviewIdentity.SystemIgnored : ReviewIdentity.SystemReclassified,
+                    ResolvedAt = DateTimeOffset.UtcNow
+                };
+                resolved++;
+            }
+            foreach (var group in reviews.Values.Where(r => r.Reason == "Unknown content")
+                .Select(r => (Review: r, Artifact: artifacts.Values.FirstOrDefault(a => a.LibraryId == libraryId && a.State == ArtifactState.Present &&
+                    a.MediaType == MediaType.Unknown && r.PayloadJson.Contains(a.Id.ToString(), StringComparison.OrdinalIgnoreCase))))
+                .Where(item => item.Artifact is not null).GroupBy(item => item.Artifact!.Id).ToArray())
+            {
+                if (!group.Any(item => item.Review.Id == ReviewIdentity.UnknownContent(group.Key))) continue;
+                foreach (var (review, _) in group.Where(item => item.Review.State == ReviewState.Open && item.Review.Id != ReviewIdentity.UnknownContent(group.Key)))
+                {
+                    reviews[review.Id] = review with { State = ReviewState.Resolved, Resolution = ReviewIdentity.SystemSuperseded, ResolvedAt = DateTimeOffset.UtcNow };
+                    resolved++;
+                }
+            }
+            return Task.FromResult(resolved);
+        }
+        public Task<int> RetireSettledUnknownContentFindingsAsync(Guid libraryId, CancellationToken c) =>
+            Task.FromResult(findings.RemoveAll(f => f.Category == HealthRules.UnknownContentCategory && f.ArtifactId is { } id &&
+                (!artifacts.TryGetValue(id, out var a) || (a.LibraryId == libraryId && (a.State != ArtifactState.Present || a.MediaType != MediaType.Unknown)))));
         public Task<IReadOnlyList<ReviewItem>> ListReviewsAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<ReviewItem>>(reviews.Values.ToArray());
         public Task<Page<ReviewItem>> SearchReviewsAsync(ReviewState? state, string? reason, int p, int z, CancellationToken c) { var x = reviews.Values.Where(r => (state is null || r.State == state) && (reason is null || r.Reason == reason)).ToArray(); return Task.FromResult(new Page<ReviewItem>(x, p, z, x.Length)); }
         public Task<ReviewItem> SetReviewStateAsync(Guid id, ReviewState state, string actor, CancellationToken c) { reviews[id] = reviews[id] with { State = state }; return Task.FromResult(reviews[id]); }
@@ -299,17 +375,23 @@ public sealed class SafeScanTests
         public Task<int> ReconcileWishlistAsync(string actor, CancellationToken c) => Task.FromResult(0);
         public Task<IReadOnlyList<ReviewGroup>> ListReviewGroupsAsync(ReviewState state, CancellationToken c) => Task.FromResult<IReadOnlyList<ReviewGroup>>([]);
         public Task<ReviewOperation> ResolveReviewGroupAsync(IReadOnlyList<Guid> ids, int expectedCount, string resolution, string actor, CancellationToken c) => throw new NotSupportedException();
-        public Task<ReviewOperation> ApplyReviewGroupActionAsync(IReadOnlyList<Guid> ids, int expectedCount, ReviewBulkAction action, string? platform, string? pathPattern, string actor, CancellationToken c) => throw new NotSupportedException();
+        public Task<ReviewOperation> ApplyReviewGroupActionAsync(IReadOnlyList<Guid> ids, int expectedCount, ReviewBulkAction action, string? platform, string? pathPattern, string actor, CancellationToken c, MediaType? mediaType = null) => throw new NotSupportedException();
+        public Task<FolderExclusionPreview> PreviewFolderExclusionAsync(IReadOnlyList<Guid> ids, string pathPattern, CancellationToken c) => throw new NotSupportedException();
         public Task<ReviewOperation> DeferReviewGroupAsync(IReadOnlyList<Guid> ids, int expectedCount, string reason, string actor, CancellationToken c) => throw new NotSupportedException();
         public Task<ReviewOperation> ReopenReviewGroupAsync(IReadOnlyList<Guid> ids, int expectedCount, ReviewState sourceState, string reason, string actor, CancellationToken c) => throw new NotSupportedException();
         public Task UndoReviewOperationAsync(Guid id, string actor, CancellationToken c) => Task.CompletedTask;
+        public Task<ReviewGroupPreview> PreviewReviewGroupAsync(IReadOnlyList<Guid> ids, CancellationToken c) =>
+            Task.FromResult(new ReviewGroupPreview(ids.Count(reviews.ContainsKey), 0, 0, [], [], [], ids.Count(id => reviews.TryGetValue(id, out var item) && item.State == ReviewState.Resolved)));
+        public Task<IReadOnlyList<ReviewOperationSummary>> ListReviewOperationsAsync(int limit, CancellationToken c) =>
+            Task.FromResult<IReadOnlyList<ReviewOperationSummary>>([]);
         public Task<int> SynchronizeDiscoveredGamesAsync(Guid libraryId, CancellationToken c) => Task.FromResult(0);
         public Task UpsertGameArtworkAsync(GameArtwork artwork, CancellationToken c) => Task.CompletedTask;
         public Task<GameArtwork?> GetSelectedGameArtworkAsync(Guid gameId, CancellationToken c, string? platform = null) => Task.FromResult<GameArtwork?>(null);
         public Task<IReadOnlyList<GameArtwork>> ListGameArtworkAsync(Guid gameId, CancellationToken c) => Task.FromResult<IReadOnlyList<GameArtwork>>([]);
-        public Task SelectGameArtworkAsync(Guid gameId, Guid artworkId, CancellationToken c) => Task.CompletedTask;
-        public Task<IReadOnlyList<GameArtwork>> ListArtworkNeedingReviewAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<GameArtwork>>([]);
-        public Task<IReadOnlyList<ArtworkReviewItem>> ListArtworkReviewItemsAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<ArtworkReviewItem>>([]);
+        public Task<int> RetireLegacyArtworkSelectionsAsync(CancellationToken c) => Task.FromResult(0);
+        public Task SelectGameArtworkAsync(Guid gameId, Guid artworkId, CancellationToken c, string? operatorActor = null) => Task.CompletedTask;
+        public Task<IReadOnlyList<GameArtwork>> ListArtworkNeedingReviewAsync(CancellationToken c, int offset = 0, int limit = 1000) => Task.FromResult<IReadOnlyList<GameArtwork>>([]);
+        public Task<IReadOnlyList<ArtworkReviewItem>> ListArtworkReviewItemsAsync(CancellationToken c, int offset = 0, int limit = 250) => Task.FromResult<IReadOnlyList<ArtworkReviewItem>>([]);
         public Task<BackgroundJob> EnqueueJobAsync(string kind, string payload, string? key, CancellationToken c)
         {
             var now = DateTimeOffset.UtcNow;
@@ -331,7 +413,7 @@ public sealed class SafeScanTests
         public Task DeleteReleaseAsync(Guid id, long expectedVersion, string actor, CancellationToken c) => throw new NotSupportedException();
         public Task<IReadOnlyList<Release>> ListReleasesAsync(Guid? gameId, CancellationToken c) => Task.FromResult<IReadOnlyList<Release>>([]);
         public Task<ArtifactDetails?> GetGameArtworkAsync(Guid gameId, CancellationToken c) => Task.FromResult<ArtifactDetails?>(null);
-        public Task<IReadOnlyList<Finding>> ListFindingsAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<Finding>>(findings); public Task AddFindingAsync(Finding f, CancellationToken c) { findings.Add(f); return Task.CompletedTask; }
+        public Task<IReadOnlyList<Finding>> ListFindingsAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<Finding>>(findings.ToArray()); public Task AddFindingAsync(Finding f, CancellationToken c) { if (!findings.Exists(x => x.Id == f.Id)) findings.Add(f); return Task.CompletedTask; }
         public Task<IntegritySnapshot> CreateSnapshotAsync(string n, CancellationToken c) => throw new NotSupportedException(); public Task<IReadOnlyList<IntegritySnapshot>> ListSnapshotsAsync(CancellationToken c) => Task.FromResult<IReadOnlyList<IntegritySnapshot>>([]); public Task<IntegritySnapshot?> GetSnapshotAsync(Guid id, CancellationToken c) => Task.FromResult<IntegritySnapshot?>(null);
         public Task<OperationalSettings> GetOperationalSettingsAsync(CancellationToken c) => Task.FromResult(settings);
         public Task<OperationalSettings> SaveOperationalSettingsAsync(OperationalSettings value, long expectedVersion, CancellationToken c) { settings = value with { Version = expectedVersion + 1 }; return Task.FromResult(settings); }

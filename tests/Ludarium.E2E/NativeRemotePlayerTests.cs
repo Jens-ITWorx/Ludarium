@@ -134,6 +134,57 @@ public sealed class NativeRemotePlayerTests
     }
 
     [Fact]
+    public void Switch2PlayReclaimsAnOrphanOnlyAfterTheLastConnectionAndReconnectGrace()
+    {
+        var time = new MutableTimeProvider(DateTimeOffset.UnixEpoch);
+        var sessions = new NativeRemotePlayerSessionStore(NativeRemotePlayerRegistry.Switch2, time);
+        const string url = "https://ludarium.test:1266/switch2-player/";
+        var first = sessions.Create(Guid.NewGuid(), url, null);
+        Assert.False(sessions.IsConnected(first.Session.Id));
+        Assert.Null(sessions.OpenConnection(first.Token + "invalid"));
+        Assert.Equal(first.Session.Id, sessions.OpenConnection(first.Token));
+        Assert.Equal(first.Session.Id, sessions.OpenConnection(first.Token));
+        Assert.True(sessions.IsConnected(first.Session.Id));
+        sessions.CloseConnection(first.Session.Id);
+        Assert.True(sessions.IsConnected(first.Session.Id));
+        time.Advance(NativeRemotePlayerSessionStore.ReconnectGracePeriod);
+        Assert.Throws<NativeRemotePlayerCapacityException>(() =>
+            sessions.Create(Guid.NewGuid(), url, null, reclaimDisconnected: true));
+
+        sessions.CloseConnection(first.Session.Id);
+        Assert.False(sessions.IsConnected(first.Session.Id));
+        time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(first.Session.Id, sessions.OpenConnection(first.Token));
+        sessions.CloseConnection(first.Session.Id);
+        time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Throws<NativeRemotePlayerCapacityException>(() =>
+            sessions.Create(Guid.NewGuid(), url, null, reclaimDisconnected: true));
+
+        time.Advance(NativeRemotePlayerSessionStore.ReconnectGracePeriod);
+        Assert.Throws<NativeRemotePlayerCapacityException>(() => sessions.Create(Guid.NewGuid(), url, null));
+        var replacement = sessions.Create(Guid.NewGuid(), url, null, reclaimDisconnected: true);
+        Assert.Null(sessions.IsConnected(first.Session.Id));
+        Assert.False(sessions.Authorizes(first.Token));
+        Assert.True(sessions.Authorizes(replacement.Token));
+    }
+
+    [Fact]
+    public void Switch2PlayReclaimsASessionThatNeverConnected()
+    {
+        var time = new MutableTimeProvider(DateTimeOffset.UnixEpoch);
+        var sessions = new NativeRemotePlayerSessionStore(NativeRemotePlayerRegistry.Switch2, time);
+        const string url = "https://ludarium.test:1266/switch2-player/";
+        var first = sessions.Create(Guid.NewGuid(), url, null);
+        Assert.Throws<NativeRemotePlayerCapacityException>(() =>
+            sessions.Create(Guid.NewGuid(), url, null, reclaimDisconnected: true));
+        time.Advance(NativeRemotePlayerSessionStore.ReconnectGracePeriod);
+
+        var replacement = sessions.Create(Guid.NewGuid(), url, null, reclaimDisconnected: true);
+        Assert.Null(sessions.Get(first.Session.Id));
+        Assert.NotEqual(first.Session.Id, replacement.Session.Id);
+    }
+
+    [Fact]
     public void CapacityFollowsThePlayerDescription()
     {
         var sessions = new NativeRemotePlayerSessionStore(Dolphin, TimeProvider.System);

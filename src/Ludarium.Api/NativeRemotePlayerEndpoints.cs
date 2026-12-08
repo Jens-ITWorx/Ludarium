@@ -6,6 +6,7 @@ using Yarp.ReverseProxy.Forwarder;
 namespace Ludarium.Api;
 
 public sealed record NativeRemotePlayerAction(string? Action);
+public sealed record NativeRemotePlayerConnection(bool Connected);
 
 /// <summary>
 /// Maps the identical route surface every native remote player exposes.
@@ -194,7 +195,7 @@ public static class NativeRemotePlayerEndpoints
             async (string? ids, NativeLaunchResolvers resolvers, CancellationToken ct) =>
             {
                 if (!TryParseBatch(ids, out var gameIds))
-                    return Results.BadRequest(new { message = $"Supply between 1 and {MaximumCapabilityBatch} valid game ids." });
+                    return ApiProblem.BadRequest($"Supply between 1 and {MaximumCapabilityBatch} valid game ids.");
                 var (ready, automaticRestore) = await ProbeAsync(runtime, ct);
                 var checkedAt = DateTimeOffset.UtcNow;
                 var resolver = resolvers[player.Key];
@@ -219,14 +220,16 @@ public static class NativeRemotePlayerEndpoints
             var resolution = await resolvers[player.Key].ResolveAsync(id, runtime.Control, ct);
             if (resolution.Rejected)
                 return resolution.RejectStatus == StatusCodes.Status400BadRequest
-                    ? Results.BadRequest(new { message = resolution.RejectDetail })
+                    ? ApiProblem.BadRequest(resolution.RejectDetail ?? "The launch request was not accepted.")
                     : Results.Problem(title: resolution.RejectTitle, detail: resolution.RejectDetail,
                         statusCode: resolution.RejectStatus);
 
+            await runtime.SessionOperations.WaitAsync(ct);
             try
             {
                 var ticket = runtime.Sessions.Create(id, runtime.Proxy.BuildLaunchUrl(context.Request),
-                    runtime.Proxy.BuildExternalUrl(context.Request), resolution.Platform);
+                    runtime.Proxy.BuildExternalUrl(context.Request), resolution.Platform,
+                    reclaimDisconnected: runtime.CanReclaimDisconnectedSessions);
                 try
                 {
                     await runtime.Control.LaunchAsync(resolution.RuntimePath!, ct);
@@ -261,7 +264,22 @@ public static class NativeRemotePlayerEndpoints
                 return Results.Problem(title: $"{player.Emulator} title could not start",
                     detail: exception.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
+            finally { runtime.SessionOperations.Release(); }
         });
+
+        if (player == NativeRemotePlayerRegistry.Switch2)
+        {
+            api.MapGet($"/{player.SessionRoute}/{{id:guid}}/connection", (Guid id, HttpContext context) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                if (!runtime.CanReclaimDisconnectedSessions) return Results.NoContent();
+                return runtime.Sessions.IsConnected(id) is { } connected
+                    ? Results.Ok(new NativeRemotePlayerConnection(connected))
+                    : Results.NotFound();
+            }).Produces<NativeRemotePlayerConnection>()
+              .Produces(StatusCodes.Status204NoContent)
+              .Produces(StatusCodes.Status404NotFound);
+        }
 
         api.MapPost($"/{player.SessionRoute}/{{id:guid}}/actions",
             async (Guid id, NativeRemotePlayerAction input, CancellationToken ct) =>
@@ -269,7 +287,7 @@ public static class NativeRemotePlayerEndpoints
                 if (runtime.Sessions.Get(id) is null) return Results.NotFound();
                 var action = input.Action?.Trim().ToLowerInvariant();
                 if (action is null || !player.Actions.Contains(action))
-                    return Results.BadRequest(new { message = $"Unsupported {player.Emulator} player action." });
+                    return ApiProblem.BadRequest($"Unsupported {player.Emulator} player action.");
                 try
                 {
                     await runtime.Control.ActionAsync(action, ct);
@@ -287,23 +305,26 @@ public static class NativeRemotePlayerEndpoints
         api.MapDelete($"/{player.SessionRoute}/{{id:guid}}", async (Guid id, HttpContext context,
             CancellationToken ct) =>
         {
-            var ended = runtime.Sessions.End(id);
-            context.Response.Cookies.Delete(player.CookieName,
-                runtime.Sessions.ExpiredCookie(runtime.Proxy.SecureCookies(context.Request),
-                    runtime.Proxy.CookieDomain(context.Request)));
-            // Revoking the capability must also end the title. A running emulator that outlives its
-            // session keeps a render device and the disc image busy with no way left to reach it.
-            if (ended && !runtime.Sessions.HasActiveSession)
+            await runtime.SessionOperations.WaitAsync(ct);
+            try
             {
-                var stopped = await runtime.Control.TryStopAsync(ct);
-                if (!stopped && app.Logger.IsEnabled(LogLevel.Warning))
-                    app.Logger.LogWarning("Could not stop the {Emulator} title after session {SessionId} ended",
+                if (!runtime.Sessions.End(id)) return Results.NotFound();
+                context.Response.Cookies.Delete(player.CookieName,
+                    runtime.Sessions.ExpiredCookie(runtime.Proxy.SecureCookies(context.Request),
+                        runtime.Proxy.CookieDomain(context.Request)));
+                if (!runtime.Sessions.HasActiveSession)
+                {
+                    var stopped = await runtime.Control.TryStopAsync(ct);
+                    if (!stopped && app.Logger.IsEnabled(LogLevel.Warning))
+                        app.Logger.LogWarning("Could not stop the {Emulator} title after session {SessionId} ended",
+                            player.Emulator, id);
+                }
+                if (app.Logger.IsEnabled(LogLevel.Information))
+                    app.Logger.LogInformation("Embedded {Emulator} player session {SessionId} ended",
                         player.Emulator, id);
+                return Results.NoContent();
             }
-            if (ended && app.Logger.IsEnabled(LogLevel.Information))
-                app.Logger.LogInformation("Embedded {Emulator} player session {SessionId} ended",
-                    player.Emulator, id);
-            return ended ? Results.NoContent() : Results.NotFound();
+            finally { runtime.SessionOperations.Release(); }
         });
     }
 
@@ -324,7 +345,10 @@ public static class NativeRemotePlayerEndpoints
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            if (!runtime.Sessions.Authorizes(context.Request.Cookies[player.CookieName]))
+            var token = context.Request.Cookies[player.CookieName];
+            var trackConnection = runtime.CanReclaimDisconnectedSessions && context.WebSockets.IsWebSocketRequest;
+            var connection = trackConnection ? runtime.Sessions.OpenConnection(token) : null;
+            if (trackConnection ? connection is null : !runtime.Sessions.Authorizes(token))
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 context.Response.ContentType = "text/plain; charset=utf-8";
@@ -332,7 +356,12 @@ public static class NativeRemotePlayerEndpoints
                     $"This {player.Emulator} player session is missing, expired or closed.", context.RequestAborted);
                 return;
             }
-            var error = await runtime.Forwarder.SendAsync(context, runtime.Proxy);
+            ForwarderError error;
+            try { error = await runtime.Forwarder.SendAsync(context, runtime.Proxy); }
+            finally
+            {
+                if (connection is { } id) runtime.Sessions.CloseConnection(id);
+            }
             if (error != ForwarderError.None && !context.Response.HasStarted)
             {
                 context.Response.StatusCode = StatusCodes.Status502BadGateway;

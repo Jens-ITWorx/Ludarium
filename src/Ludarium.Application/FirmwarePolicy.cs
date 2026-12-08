@@ -14,7 +14,11 @@ public static class FirmwarePolicy
         ["switch/prod-keys"] = Requirement("switch", "prod-keys", FirmwareAssetKind.KeySet, "Switch production keys",
             "Provisioned to the isolated Eden runtime when its optional deployment profile is enabled", false, 4L * 1024 * 1024, ".keys", ".txt"),
         ["switch/title-keys"] = Requirement("switch", "title-keys", FirmwareAssetKind.KeySet, "Switch title keys",
-            "Provisioned to the isolated Eden runtime when its optional deployment profile is enabled", false, 4L * 1024 * 1024, ".keys", ".txt")
+            "Provisioned to the isolated Eden runtime when its optional deployment profile is enabled", false, 4L * 1024 * 1024, ".keys", ".txt"),
+        ["switch2/prod-keys"] = Requirement("switch2", "prod-keys", FirmwareAssetKind.KeySet, "Switch 2 production keys",
+            "Provisioned to the isolated Eglantine runtime when its optional deployment profile is enabled", false, 4L * 1024 * 1024, ".keys", ".txt"),
+        ["switch2/title-keys"] = Requirement("switch2", "title-keys", FirmwareAssetKind.KeySet, "Switch 2 title keys",
+            "Provisioned to the isolated Eglantine runtime when its optional deployment profile is enabled", false, 4L * 1024 * 1024, ".keys", ".txt")
     };
 
     public static IReadOnlyList<FirmwareRequirement> Describe() => Requirements.Values

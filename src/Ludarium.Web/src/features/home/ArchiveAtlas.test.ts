@@ -21,9 +21,10 @@ const platforms: PlatformSummary[] = [
 describe("Archive Atlas layout", () => {
   it("keeps the largest platforms distinct and groups the long tail", () => {
     const tiles = buildArchiveAtlas(platforms);
-    expect(tiles).toHaveLength(7);
+    // Four regions and the rest together: a fifth or sixth platform got a tile too small to name.
+    expect(tiles).toHaveLength(5);
     expect(tiles.some((tile) => tile.platform === "windows")).toBe(true);
-    expect(tiles.find((tile) => tile.aggregate)).toMatchObject({ games: 30, bytes: 1200 });
+    expect(tiles.find((tile) => tile.aggregate)).toMatchObject({ games: 69, bytes: 5600 });
   });
 
   it("produces bounded proportional regions that fill the map", () => {

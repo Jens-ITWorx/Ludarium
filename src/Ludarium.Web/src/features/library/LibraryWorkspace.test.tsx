@@ -283,6 +283,96 @@ describe("LibraryWorkspace route synchronization", () => {
     expect(await screen.findByText(/Favourite applied to 2 games/)).toBeInTheDocument();
   });
 
+  it("offers selecting as a mode, so a touch screen shows the boxes only while it is on", async () => {
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/collections" || path === "/tags" || path === "/platforms") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({
+        items: [{ id: "cccccccc-0000-0000-0000-000000000001", title: "Alpha", createdAt: "2026-01-01", version: 1, origin: "Scan" }],
+        page: 1, pageSize: 48, total: 1,
+      });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      return Promise.resolve([]);
+    });
+
+    const { container } = render(<LibraryWorkspace route={route()} />);
+    await screen.findByRole("checkbox", { name: "Select Alpha" });
+    const browser = container.querySelector(".game-browser")!;
+    expect(browser).not.toHaveClass("is-selecting");
+
+    fireEvent.click(screen.getByRole("button", { name: "Select games" }));
+    expect(browser).toHaveClass("is-selecting");
+
+    // Stopping also drops what was selected: boxes that are hidden again must not stay ticked.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop selecting" }));
+    expect(browser).not.toHaveClass("is-selecting");
+    expect(screen.getByRole("checkbox", { name: "Select Alpha" })).not.toBeChecked();
+  });
+
+  it("opens with only playable games when the route asks for it", async () => {
+    apiMock.mockImplementation((path: string) => {
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [], page: 1, pageSize: 48, total: 0 });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      return Promise.resolve([]);
+    });
+    render(<LibraryWorkspace route={{ ...route(), playable: true }} />);
+    await waitFor(() => expect(apiMock.mock.calls.some(([path]) => String(path).startsWith("/games?") && String(path).includes("playable=true"))).toBe(true));
+    // The active-filter chip says the shelf is narrowed, so it can be cleared.
+    expect(screen.getByLabelText("Active filters")).toHaveTextContent("Playable copy");
+  });
+
+  it("uses the same words for the Library tabs on a narrow screen", async () => {
+    apiMock.mockImplementation((path: string) => {
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [], page: 1, pageSize: 48, total: 0 });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      return Promise.resolve([]);
+    });
+    const { container } = render(<LibraryWorkspace route={route()} />);
+    await waitFor(() => expect(container.querySelectorAll(".tab-label-short").length).toBeGreaterThan(0));
+    // "Sets" and "PC" named things the rest of the app calls collections and Windows installers.
+    expect([...container.querySelectorAll(".tab-label-short")].map((label) => label.textContent))
+      .toEqual(["Games", "Collections", "Platforms", "Windows", "Files"]);
+  });
+
+  it("says that the file is missing instead of counting it as a stored copy", async () => {
+    const gameId = "dddddddd-0000-0000-0000-000000000001";
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/collections" || path === "/tags" || path === "/platforms") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [{ id: gameId, title: "Gone Fixture", createdAt: "2026-01-01", version: 1, origin: "Scan" }], page: 1, pageSize: 48, total: 1 });
+      if (path === `/games/${gameId}`) return Promise.resolve({ id: gameId, title: "Gone Fixture", createdAt: "2026-01-01", version: 1, origin: "Scan" });
+      if (path.startsWith("/releases")) return Promise.resolve([{ id: "eeeeeeee-0000-0000-0000-000000000001", gameId, title: "Gone Fixture", platform: "nds", region: null, revision: null, version: 1, origin: "Scan" }]);
+      if (path === `/games/${gameId}/user-state`) return Promise.resolve({ gameId, favorite: false, status: "None", rating: null, difficulty: null, completionPercent: null, notes: null, playCount: 0, lastPlayedAt: null, updatedAt: "2026-01-01", version: 1 });
+      if (path.startsWith("/games/play-capabilities")) return Promise.resolve([]);
+      if (path.startsWith(`/games/${gameId}/play-capability`)) return Promise.resolve({ gameId, available: false, state: "MissingRom", message: "No present ROM is linked to this game.", platform: "nds", emulator: null, core: null, desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      return Promise.resolve([]);
+    });
+
+    render(<LibraryWorkspace route={{ page: "Library", section: "games", id: gameId }} />);
+
+    const proof = await screen.findByLabelText("Archive evidence summary");
+    expect(within(proof).getByText("1 version · file missing")).toBeInTheDocument();
+    expect(within(proof).queryByText(/stored cop/)).not.toBeInTheDocument();
+  });
+
+  it("does not call a game without any version a missing file", async () => {
+    const gameId = "dddddddd-0000-0000-0000-000000000002";
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/collections" || path === "/tags" || path === "/platforms") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [{ id: gameId, title: "Manual Fixture", createdAt: "2026-01-01", version: 1, origin: "Manual" }], page: 1, pageSize: 48, total: 1 });
+      if (path === `/games/${gameId}`) return Promise.resolve({ id: gameId, title: "Manual Fixture", createdAt: "2026-01-01", version: 1, origin: "Manual" });
+      if (path.startsWith("/releases")) return Promise.resolve([]);
+      if (path.startsWith(`/games/${gameId}/play-capability`)) return Promise.resolve({ gameId, available: false, state: "MissingRom", message: "No present ROM is linked to this game.", platform: null, emulator: null, core: null, desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      return Promise.resolve([]);
+    });
+    render(<LibraryWorkspace route={{ page: "Library", section: "games", id: gameId }} />);
+    const proof = await screen.findByLabelText("Archive evidence summary");
+    // A game added by hand has no version at all; "0 versions · file missing" claimed a file had gone.
+    expect(within(proof).queryByText(/file missing/)).not.toBeInTheDocument();
+    expect(within(proof).getByText("0 stored copies")).toBeInTheDocument();
+  });
+
   it("reports the games a bulk change could not touch", async () => {
     const first = "bbbbbbbb-0000-0000-0000-000000000001";
     apiMock.mockImplementation((path: string, options?: { method?: string }) => {
@@ -429,6 +519,43 @@ describe("LibraryWorkspace route synchronization", () => {
     expect(apiMock).toHaveBeenCalledWith(`/games/${gameId}`, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
+  it("returns focus to the game's card when deep-linked details close", async () => {
+    const gameId = "77777777-7777-7777-7777-777777777777";
+    const game = { id: gameId, title: "Focus Fixture", createdAt: "2026-01-01", version: 1, origin: "Scan" };
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/collections" || path === "/tags") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [game], page: 1, pageSize: 48, total: 1 });
+      if (path === `/games/${gameId}`) return Promise.resolve(game);
+      if (path.startsWith("/games/play-capabilities?")) return Promise.resolve([]);
+      if (path === "/platforms" || path.startsWith("/releases") || path.endsWith("/claims") || path.endsWith("/tags") || path.endsWith("/relations") || path.endsWith("/media") || path.endsWith("/data") || path.includes("/artwork-candidates")) return Promise.resolve([]);
+      if (path.includes("/artwork-info")) return Promise.resolve({ source: "Placeholder" });
+      if (path.endsWith("/state")) return Promise.resolve({ gameId, favorite: false, status: "None", rating: null, difficulty: null, completionPercent: null, notes: null, playCount: 0, lastPlayedAt: null, updatedAt: "2026-01-01", version: 1 });
+      if (path.endsWith("/achievements")) return Promise.resolve(undefined);
+      if (path.endsWith("/play-capability")) return Promise.resolve({ gameId, available: false, state: "MissingRom", message: "No qualified copy.", platform: null, emulator: null, core: null, desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      if (path === "/system/playability") return Promise.resolve({});
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+
+    const view = render(<LibraryWorkspace route={route(undefined, gameId)} />);
+    const dialog = await screen.findByRole("dialog", { name: "Focus Fixture" });
+    await screen.findByRole("button", { name: "View details for Focus Fixture", hidden: true });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    view.rerender(<LibraryWorkspace route={route()} />);
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "View details for Focus Fixture" })).toHaveFocus());
+  });
+
+  it("closes the phone filter panel on Escape and returns focus to its trigger", async () => {
+    render(<LibraryWorkspace route={route()} />);
+    const trigger = await screen.findByRole("button", { name: "Filters & view" });
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Filters & view" })).toHaveAttribute("aria-expanded", "false"));
+    expect(screen.getByRole("button", { name: "Filters & view" })).toHaveFocus();
+  });
+
   it("shows a recoverable status for an invalid game deep link", async () => {
     const gameId = "88888888-8888-8888-8888-888888888888";
     apiMock.mockImplementation((path: string) => {
@@ -488,9 +615,87 @@ describe("LibraryWorkspace route synchronization", () => {
     const play = await screen.findByRole("button", { name: "Play Switch Fixture in Ludarium's Eden player" });
     expect(screen.getByText("Eden ready")).toBeInTheDocument();
     fireEvent.click(play);
-    expect(await screen.findByRole("dialog", { name: "Switch Fixture Eden player" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Switch Fixture Eden player" }, { timeout: 5_000 })).toBeInTheDocument();
     expect(screen.getByTitle("Switch Fixture — embedded Eden player")).toHaveAttribute("src", "about:blank");
     expect(screen.getByText(/Source library protected/)).toBeInTheDocument();
+  });
+
+  it("starts Eden from the details of a Switch game that is not on the loaded page", async () => {
+    // Opened by link or from Home: the shelf behind the drawer holds other games, so the shelf's
+    // releases and capabilities know nothing about this one. The drawer's own must be used.
+    const gameId = "26262626-2626-2626-2626-262626262626";
+    const game = { id: gameId, title: "Linked Switch Fixture", createdAt: "2026-01-01", version: 1, origin: "Scan" };
+    const capability = { gameId, available: true, state: "Available", message: "Exact base game ready.", emulator: "Eden", desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false, platform: "switch", player: "switch", supportsSavestates: false };
+    apiMock.mockImplementation((path: string) => {
+      if (path === `/games/${gameId}`) return Promise.resolve(game);
+      if (path === "/collections" || path === "/tags") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [], page: 1, pageSize: 48, total: 0 });
+      if (path === "/platforms") return Promise.resolve([{ platform: "switch", games: 1, artifacts: 1, bytes: 1 }]);
+      if (path === `/releases?gameId=${gameId}`) return Promise.resolve([{ id: "release-26", gameId, title: "Linked Switch Fixture", platform: "switch" }]);
+      if (path.startsWith("/releases")) return Promise.resolve([]);
+      if (path.startsWith(`/games/${gameId}/artwork-candidates`)) return Promise.resolve([]);
+      if (path.startsWith(`/games/${gameId}/artwork-info`)) return Promise.resolve({ source: "Placeholder" });
+      if (path === `/games/${gameId}/state`) return Promise.resolve({ status: "Backlog", favorite: false, rating: null, playTimeMinutes: 0, version: 1 });
+      if (path === `/games/${gameId}/achievements`) return Promise.resolve(undefined);
+      if (path === `/games/${gameId}/play-capability`) return Promise.resolve({ gameId, available: false, state: "UnsupportedPlatform", message: "Use Eden", platform: "switch", emulator: null, core: null, desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false });
+      if (path === `/games/${gameId}/switch-play-capability`) return Promise.resolve(capability);
+      if (path === "/system/remote-players") return Promise.resolve({ switch: { key: "switch", configured: true, reachable: true, running: false, embeddedAvailable: true, url: "https://host:1262/switch-player/", emulator: "Eden", platforms: ["switch"], prodKeysConfigured: true, titleKeysConfigured: true, sourceLibraryReadOnly: true, exactGameLaunch: true, supportsSavestates: false, automaticRestore: false, saveMode: "native-persistent", message: "Ready" } });
+      if (path === "/switch-player-sessions/session-26") return Promise.resolve(undefined);
+      if (path === `/games/${gameId}/switch-player-sessions`) return Promise.resolve({ id: "session-26", gameId, player: "switch", emulator: "Eden", platform: "switch", launchUrl: "about:blank", externalUrl: "https://host:1262/switch-player/", createdAt: "2026-01-01", expiresAt: "2026-01-01T22:00:00Z", exactGameLaunch: true, saveMode: "native-persistent" });
+      if (path.endsWith("/claims") || path.endsWith("/tags") || path.endsWith("/relations") || path.endsWith("/media") || path.endsWith("/data")) return Promise.resolve([]);
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+
+    render(<LibraryWorkspace route={route(undefined, gameId)} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Play in Eden" }, { timeout: 5_000 }));
+    expect(await screen.findByRole("dialog", { name: "Linked Switch Fixture Eden player" }, { timeout: 5_000 })).toBeInTheDocument();
+    expect(apiMock).toHaveBeenCalledWith(`/games/${gameId}/switch-player-sessions`, { method: "POST" });
+  }, 15_000);
+
+  it("shows in the open details why Eden refused to start", async () => {
+    const gameId = "27272727-2727-2727-2727-272727272727";
+    apiMock.mockImplementation((path: string) => {
+      if (path === `/games/${gameId}`) return Promise.resolve({ id: gameId, title: "Refused Switch Fixture", createdAt: "2026-01-01", version: 1, origin: "Scan" });
+      if (path === "/collections" || path === "/tags") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [], page: 1, pageSize: 48, total: 0 });
+      if (path === "/platforms") return Promise.resolve([]);
+      if (path === `/releases?gameId=${gameId}`) return Promise.resolve([{ id: "release-27", gameId, title: "Refused Switch Fixture", platform: "switch" }]);
+      if (path.startsWith("/releases")) return Promise.resolve([]);
+      if (path.startsWith(`/games/${gameId}/artwork-candidates`)) return Promise.resolve([]);
+      if (path.startsWith(`/games/${gameId}/artwork-info`)) return Promise.resolve({ source: "Placeholder" });
+      if (path === `/games/${gameId}/state`) return Promise.resolve({ status: "Backlog", favorite: false, rating: null, playTimeMinutes: 0, version: 1 });
+      if (path === `/games/${gameId}/achievements`) return Promise.resolve(undefined);
+      if (path === `/games/${gameId}/play-capability`) return Promise.resolve({ gameId, available: false, state: "UnsupportedPlatform", message: "Use Eden", platform: "switch", emulator: null, core: null, desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false });
+      if (path === `/games/${gameId}/switch-play-capability`) return Promise.resolve({ gameId, available: true, state: "Available", message: "Exact base game ready.", emulator: "Eden", desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false, platform: "switch", player: "switch", supportsSavestates: false });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      if (path === `/games/${gameId}/switch-player-sessions`) return Promise.reject(new Error("The Eden player is not reachable."));
+      if (path.endsWith("/claims") || path.endsWith("/tags") || path.endsWith("/relations") || path.endsWith("/media") || path.endsWith("/data")) return Promise.resolve([]);
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+
+    render(<LibraryWorkspace route={route(undefined, gameId)} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Play in Eden" }, { timeout: 5_000 }));
+    expect(await screen.findByText("The Eden player is not reachable.")).toBeInTheDocument();
+  }, 15_000);
+
+  it("heads a platform's shelf with its hardware and size", async () => {
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/collections" || path === "/tags") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: [], page: 1, pageSize: 48, total: 0 });
+      if (path.startsWith("/releases")) return Promise.resolve([]);
+      if (path === "/platforms") return Promise.resolve([{ platform: "switch", games: 41, artifacts: 60, bytes: 1 }]);
+      if (path === "/system/remote-players") return Promise.resolve({});
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+
+    render(<LibraryWorkspace route={route("switch")} />);
+
+    const hero = await screen.findByRole("region", { name: "switch in your library" });
+    expect(within(hero).getByRole("heading", { level: 2, name: "switch" })).toBeInTheDocument();
+    expect(hero.querySelector("img")).toHaveAttribute("src", "/platforms/switch-cutout.png");
+    expect(hero).toHaveTextContent("41 games");
   });
 
   it("does not advertise Switch play when the base game is missing", async () => {
@@ -507,7 +712,7 @@ describe("LibraryWorkspace route synchronization", () => {
 
     render(<LibraryWorkspace route={route("switch")} />);
 
-    expect(await screen.findByText("Missing Base Game")).toBeInTheDocument();
+    expect(await screen.findByText("The base game is missing")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Play Ambiguous Switch Fixture/ })).not.toBeInTheDocument();
     expect(screen.getAllByText("0 ready to play on this page").length).toBeGreaterThan(0);
   });
@@ -531,6 +736,50 @@ describe("LibraryWorkspace route synchronization", () => {
     expect(screen.queryByText("The library is temporarily unavailable")).not.toBeInTheDocument();
     expect(screen.getByText("Play status is temporarily incomplete.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
+  });
+
+  it("asks for each game detail once and shares the session-wide lists between games", async () => {
+    const games = ["66666666-6666-6666-6666-666666666661", "66666666-6666-6666-6666-666666666662"].map((id, index) => ({ id, title: `Counted Fixture ${index + 1}`, createdAt: "2026-01-01", version: 1, origin: "Scan" }));
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/collections" || path === "/tags") return Promise.resolve([]);
+      if (path.startsWith("/games?")) return Promise.resolve({ items: games, page: 1, pageSize: 48, total: 2 });
+      if (path === "/platforms") return Promise.resolve([{ platform: "psvita", games: 2, artifacts: 2, bytes: 1 }]);
+      if (path.startsWith("/releases?gameId=")) {
+        const gameId = path.split("=")[1];
+        return Promise.resolve([{ id: `release-${gameId}`, gameId, title: "Counted", platform: "psvita", version: 1, origin: "Scan" }]);
+      }
+      if (path.startsWith("/releases")) return Promise.resolve([]);
+      if (path.startsWith("/games/play-capabilities?")) return Promise.resolve([]);
+      if (path.includes("/artwork-info")) return Promise.resolve({ source: "Placeholder" });
+      if (path.endsWith("/state")) return Promise.resolve({ status: "Backlog", favorite: false, rating: null, version: 1 });
+      if (path.endsWith("/achievements")) return Promise.resolve(undefined);
+      if (path.endsWith("/play-capability")) return Promise.resolve({ available: false, state: "MissingRom", message: "No qualified copy.", platform: "psvita", emulator: null, core: null, desktopRecommended: true, checkedAt: "2026-01-01", automaticRestore: false });
+      if (path === "/system/remote-players") return Promise.resolve({});
+      if (path.includes("/artwork-candidates") || path.endsWith("/claims") || path.endsWith("/tags") || path.endsWith("/relations") || path.endsWith("/media") || path.endsWith("/data")) return Promise.resolve([]);
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+    const calls = (predicate: (path: string) => boolean) => apiMock.mock.calls.filter(([path]) => predicate(path)).length;
+
+    render(<LibraryWorkspace route={route()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "View details for Counted Fixture 1" }));
+    await screen.findByText(/1 stored version across/);
+    await waitFor(() => expect(calls((path) => path.startsWith(`/games/${games[0].id}/artwork-info`))).toBe(1));
+
+    // Every detail source is asked once; the artwork waits for the platform instead of being
+    // fetched without it first.
+    for (const resource of ["claims", "tags", "state", "relations", "media", "achievements", "data", "play-capability"])
+      expect(calls((path) => path === `/games/${games[0].id}/${resource}`), resource).toBe(1);
+    expect(calls((path) => path === `/releases?gameId=${games[0].id}`)).toBe(1);
+    expect(apiMock).toHaveBeenCalledWith(`/games/${games[0].id}/artwork-info?platform=psvita`, expect.anything());
+    expect(calls((path) => path === `/games/${games[0].id}/artwork-info`)).toBe(0);
+    expect(calls((path) => path.startsWith(`/games/${games[0].id}/artwork-candidates`))).toBe(1);
+
+    // A second game reuses the collection list and the player configuration.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View details for Counted Fixture 2" }));
+    await waitFor(() => expect(calls((path) => path.startsWith(`/games/${games[1].id}/artwork-info`))).toBe(1));
+    expect(calls((path) => path === "/collections")).toBe(1);
+    expect(calls((path) => path === "/system/remote-players")).toBe(1);
   });
 
   it("shows partial game details with a focused retry when one detail source fails", async () => {

@@ -2,7 +2,8 @@
 FROM lscr.io/linuxserver/eden@sha256:f18ec24d55266daab9a440aba5fe3e9587494cf7a9aad63f93806efe4081be83
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libexpat1=2.8.3-1~deb13u1 \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends libexpat1=2.9.0-1~deb13u1 \
     && apt-get purge -y --auto-remove \
         bsd-mailx \
         catatonit \
@@ -29,9 +30,15 @@ RUN apt-get update \
         /etc/s6-overlay/s6-rc.d/user/contents.d/svc-cron \
         /etc/s6-overlay/s6-rc.d/user/contents.d/svc-docker \
     && rm -rf /var/lib/apt/lists/*
+# The stream server's Python environment carries Pillow and certifi with Critical advisories fixed in
+# these releases (ADR 0095).
+RUN /lsiopy/bin/pip install --no-cache-dir --upgrade "pillow==13.0.0" "certifi==2026.10.18"
 COPY --chmod=644 deploy/ludarium_sidecar.py /opt/ludarium/ludarium_sidecar.py
 COPY --chmod=755 deploy/eden-controller.py /opt/ludarium/eden-controller.py
 COPY --chmod=755 deploy/eden-controller-run /custom-services.d/ludarium-controller
+# Eden runs only while a title is played: no idle front end, and no watchdog restarting it (ADR 0095).
+ENV RESTART_APP=false
+COPY --chmod=755 deploy/eden-idle-desktop /custom-cont-init.d/ludarium-eden-idle-desktop
 COPY --chmod=755 deploy/audit-eden-runtime.sh /opt/ludarium/audit-eden-runtime.sh
-COPY deploy/security/eden-controller-0.4.9.openvex.json /usr/share/ludarium/security/eden-controller.openvex.json
-RUN sed -i 's/\r$//' /custom-services.d/ludarium-controller
+COPY deploy/security/eden-controller-0.4.10.openvex.json /usr/share/ludarium/security/eden-controller.openvex.json
+RUN sed -i 's/\r$//' /custom-services.d/ludarium-controller /custom-cont-init.d/ludarium-eden-idle-desktop

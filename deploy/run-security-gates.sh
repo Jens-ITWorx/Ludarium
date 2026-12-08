@@ -5,7 +5,8 @@ repo="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 output="$repo/deploy/security"
 mkdir -p "$output"
 
-application_image="${1:-${LUDARIUM_IMAGE:-ludarium/ludarium:0.4.1}}"
+default_release="$(tr -d '\r\n' < "$repo/VERSION")"
+application_image="${1:-${LUDARIUM_IMAGE:-ludarium/ludarium:$default_release}}"
 release_version="${LUDARIUM_RELEASE_VERSION:-${application_image##*:}}"
 cache="${LUDARIUM_RELEASE_TOOL_CACHE:-/mnt/user/appdata/ludarium/release-tools}"
 mkdir -p "$cache/bin" "$cache/downloads" "$cache/grype-db" "$cache/tmp"
@@ -53,9 +54,21 @@ grype="$(download_tool grype 0.116.1 grype_0.116.1_linux_amd64.tar.gz \
   0122df7b655981abe547ad3d2190d65551dac6a2bfc80b4dc2a989b5d0587458 \
   https://github.com/anchore/grype/releases/download/v0.116.1/grype_0.116.1_linux_amd64.tar.gz)"
 
-# Scan the materialized candidate tree. A linked Git worktree can reference metadata
-# outside /repo, which would otherwise make a containerized history scan inspect zero commits.
+# Scan both the materialized candidate tree and every reachable commit. The tree scan catches
+# uncommitted/staged material in a release worktree; the history scan prevents a secret that was
+# committed and later deleted from surviving silently in Git history.
 "$gitleaks" dir "$repo" --config "$repo/.gitleaks.toml" --redact --report-format json --report-path "$output/gitleaks.json"
+if ! git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "security gate requires a Git worktree for the full-history secret scan" >&2
+  exit 1
+fi
+if [ "$(git -C "$repo" rev-parse --is-shallow-repository)" = "true" ]; then
+  echo "security gate requires complete Git history; checkout with fetch-depth: 0" >&2
+  exit 1
+fi
+"$gitleaks" git "$repo" --config "$repo/.gitleaks.toml" --redact --report-format json \
+  --report-path "$output/gitleaks-history.json"
+
 "$syft" "$scan_source" -o "cyclonedx-json=$output/ludarium-$release_version.cdx.json"
 if command -v timeout >/dev/null; then
   timeout 600 env GRYPE_DB_CACHE_DIR="$cache/grype-db" "$grype" db update

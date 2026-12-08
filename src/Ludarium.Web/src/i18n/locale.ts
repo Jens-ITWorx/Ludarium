@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
+import { languageStorageKey, nlPlural } from "./format";
+import type { Language } from "./format";
+import { nlExtra, nlExtraPatterns } from "./nlExtra";
 
-export type Language = "en" | "nl";
+export type { Language };
+export { languageStorageKey };
 export type LocaleController = {
   language: Language;
   setLanguage: (language: Language) => void;
   t: (value: string) => string;
 };
-export const languageStorageKey = "ludarium.language";
 
 const nl: Record<string, string> = {
   Home: "Start", Library: "Bibliotheek", Wishlist: "Verlanglijst", Platforms: "Platformen", Collections: "Collecties",
@@ -76,6 +79,7 @@ const nl: Record<string, string> = {
   "Attention categories": "Aandachtscategorieën", "Review workflow summary": "Samenvatting van de beoordelingsworkflow",
   "Archive evidence flows into an explicit play or review decision": "Archiefbewijs leidt tot een expliciete speel- of beoordelingsbeslissing",
   "Incomplete related file group": "Onvolledige groep met bijbehorende bestanden", "Unknown content": "Onbekende inhoud",
+  "Incomplete bundle": "Onvolledige bundel", "Extracted console title": "Uitgepakte consoletitel",
   "Unknown platform identification": "Onbekende platformidentificatie",
   "Verify the companion files with a scan": "Controleer de bijbehorende bestanden met een scan",
   "Inspect the recorded decision": "Controleer de vastgelegde beslissing",
@@ -119,18 +123,17 @@ const nl: Record<string, string> = {
   "No decisions waiting": "Geen beslissingen te behandelen", "Ludarium has no unresolved operator decisions": "Ludarium heeft geen onopgeloste beheerdersbeslissingen",
   "Explore how every stored byte is distributed across your platform shelves.": "Ontdek hoe elke opgeslagen byte over je platformplanken is verdeeld.",
   "Open platform overview": "Platformoverzicht openen", "Interactive archive atlas": "Interactieve archiefatlas",
-  "ARCHIVE TOPOLOGY": "ARCHIEFTOPOLOGIE", "WEIGHTED BY STORED DATA": "GEWOGEN OP OPGESLAGEN DATA",
   "Platforms sized by stored data": "Platformen op grootte van opgeslagen data", "ARCHIVE LEDGER": "ARCHIEFREGISTER",
   "Smaller collections kept visible as one region.": "Kleinere collecties blijven samen zichtbaar als één gebied.",
   "A measured region in your read-only archive.": "Een gemeten gebied in je alleen-lezen bibliotheek.",
   "Archive share": "Aandeel bibliotheek", "Stored data": "Opgeslagen data", "Indexed files": "Geïndexeerde bestanden",
-  "Open this shelf": "Deze plank openen", "READ-ONLY SOURCES": "ALLEEN-LEZEN BRONNEN",
+  "Open this shelf": "Deze plank openen", "Read-only sources": "Alleen-lezen bronnen",
   "Collection map waiting for the first scan": "Collectiekaart wacht op de eerste scan",
   "Your collection map will grow here": "Je collectiekaart groeit hier", "Platforms, storage and verified playable copies appear after the first scan.": "Platformen, opslag en geverifieerde speelbare kopieën verschijnen na de eerste scan.",
   "NEXT TO PLAY": "HIERNA SPELEN", "Keep future games, editions and price targets in one place.": "Bewaar toekomstige games, edities en prijsdoelen op één plek.",
   "Nothing saved yet": "Nog niets bewaard", "Add a game manually or from your library details.": "Voeg een game handmatig of vanuit de bibliotheekdetails toe.", "Start a wishlist": "Verlanglijst starten",
   "Plan discoveries, releases, editions and price targets without losing offline control.": "Plan ontdekkingen, releases, edities en prijsdoelen zonder de offline controle te verliezen.",
-  "YOUR SHORTLIST": "JOUW SELECTIE", "game waiting": "game op de lijst", "games waiting": "games op de lijst",
+  "Your shortlist": "Jouw selectie", "game waiting": "game op de lijst", "games waiting": "games op de lijst",
   "High priority": "Hoge prioriteit", Upcoming: "Binnenkort", "At target": "Prijsdoel bereikt",
   "Search wishlist": "Verlanglijst doorzoeken", "Title, store or note": "Titel, winkel of notitie",
   "Every status": "Elke status", Interested: "Geïnteresseerd", "Waiting for release": "Wacht op release",
@@ -177,15 +180,18 @@ const nl: Record<string, string> = {
   "stored versions": "opgeslagen versies", "Platform not identified": "Platform niet geïdentificeerd", Playable: "Speelbaar",
   "In your archive": "In je bibliotheek", "Loading game details": "Gamedetails laden", "Play options": "Speelopties",
   "No playable copy available": "Geen speelbare kopie beschikbaar", "Why can’t this start?": "Waarom kan dit niet starten?",
-  "PLAYING IN BROWSER": "SPEELT IN BROWSER", Fullscreen: "Volledig scherm", "Open separately": "Afzonderlijk openen", "Exit game": "Game afsluiten",
+  "Playing in your browser": "Speelt in je browser", Fullscreen: "Volledig scherm", "Open separately": "Afzonderlijk openen", "Exit game": "Game afsluiten",
   "Open player fullscreen": "Speler op volledig scherm openen", "The embedded player could not connect.": "De ingebedde speler kon geen verbinding maken.",
   "Open it separately or exit and try again.": "Open hem afzonderlijk of sluit af en probeer opnieuw.",
-  "ISOLATED PLAYER REQUIRED": "GEÏSOLEERDE SPELER VEREIST", "Open the PSP player in its own tab": "Open de PSP-speler in een eigen tabblad",
+  "Needs its own tab": "Heeft een eigen tabblad nodig", "Open the PSP player in its own tab": "Open de PSP-speler in een eigen tabblad",
   "PPSSPP uses threaded WebAssembly, which browsers only enable in an isolated top-level page. Your read-only game and Ludarium save data stay protected.": "PPSSPP gebruikt WebAssembly-threads, die browsers alleen op een geïsoleerde hoofdpagina inschakelen. Je alleen-lezen game en Ludarium-savegegevens blijven beschermd.",
   "Open PSP player": "PSP-speler openen",
   "Keyboard and connected gamepads are detected by the bundled player.": "Het ingebouwde afspeelprogramma herkent het toetsenbord en aangesloten gamepads.",
   "Source content remains read-only; Ludarium does not execute native files.": "Broninhoud blijft alleen-lezen; Ludarium voert geen native bestanden uit.",
   "REMOTE CONSOLE ·": "EXTERNE CONSOLE ·", "Player connected": "Speler verbonden", "Player opened": "Speler geopend",
+  "Waiting for the stream": "Wachten op de stream", "Stream connected": "Stream verbonden",
+  "Stream disconnected": "Streamverbinding verbroken", "Session ended": "Sessie beëindigd",
+  "Stream status unavailable": "Streamstatus niet beschikbaar",
   "Secure standalone": "Veilig afzonderlijk", "Reload player": "Speler herladen", Controls: "Bediening", "Full screen": "Volledig scherm",
   "Player controls": "Spelerbediening", "Close controls": "Bediening sluiten", "Exact title": "Exacte titel", Pause: "Pauzeren",
   "Load state": "Savestate laden", "Stop game": "Game stoppen", Gamepad: "Gamepad", "Save data": "Savegegevens", "Save states": "Savestates",
@@ -222,7 +228,7 @@ const nl: Record<string, string> = {
   "New tag": "Nieuw label", "Add tag": "Label toevoegen", "Add to a hand-picked collection": "Aan een handmatig samengestelde collectie toevoegen",
   "Create a static collection from the Collections view first.": "Maak eerst een vaste collectie in de Collecties-weergave.",
   "Game Data Vault": "Gamegegevenskluis", "Game data summary": "Samenvatting gamegegevens", "Add to vault": "Aan kluis toevoegen",
-  "APP-OWNED · VERSIONED": "APP-EIGEN · MET VERSIES", "Your saves, with an evidence trail": "Je saves, met een controleerbaar bewijsspoor",
+  "Kept by Ludarium, with every version": "Bewaard door Ludarium, met elke versie", "Your saves, with an evidence trail": "Je saves, met een controleerbaar bewijsspoor",
   "Files are stored as opaque data in Ludarium, never executed or copied into the read-only game library.": "Bestanden worden als ondoorzichtige gegevens in Ludarium bewaard, nooit uitgevoerd of naar de alleen-lezen gamebibliotheek gekopieerd.",
   saves: "saves", states: "savestates", "current data": "huidige gegevens", "Save file": "Savebestand", Savestate: "Savestate",
   "Emulator or core": "Emulator of core", Device: "Apparaat", "Save or state file · max 64 MiB": "Save- of savestatebestand · max. 64 MiB",
@@ -382,6 +388,55 @@ const nl: Record<string, string> = {
   "Open affected file": "Betrokken bestand openen", "Verify with a scan": "Controleren met een scan",
   "Inspect source files": "Bronbestanden controleren", "Inspect storage evidence": "Opslagbewijs controleren", "Show evidence details": "Bewijsdetails tonen",
   "Saving…": "Opslaan…", "The action could not be completed.": "De actie kon niet worden voltooid.",
+  // Frontend quality pass: route recovery, review groups, playback copy and the account menu.
+  "Dark": "Donker",
+  "Light": "Licht",
+  "System": "Systeem",
+  "Language": "Taal",
+  "Theme": "Thema",
+  "Signed in with this server’s token": "Aangemeld met het token van deze server",
+  "Local administrator": "Lokale beheerder",
+  "Account and preferences": "Account en voorkeuren",
+  "Skip to content": "Naar inhoud springen",
+  "Not available": "Niet beschikbaar",
+  "Not identified yet": "Nog niet geïdentificeerd",
+  "Versions": "Versies",
+  "You": "Jij",
+  "Library scan": "Bibliotheekscan",
+  "Added by": "Toegevoegd door",
+  "The game could not start": "De game kon niet starten",
+  "The session was cancelled": "De sessie is geannuleerd",
+  "The session expired": "De sessie is verlopen",
+  "Every player slot is in use": "Alle spelersplaatsen zijn in gebruik",
+  "More than one file could be the game": "Meer dan één bestand kan de game zijn",
+  "The source must be read-only": "De bron moet alleen-lezen zijn",
+  "The player is offline": "De speler is offline",
+  "Console keys are needed": "Consolesleutels zijn nodig",
+  "The player component is missing": "Het spelersonderdeel ontbreekt",
+  "The base game is missing": "Het basisspel ontbreekt",
+  "No playable file found": "Geen speelbaar bestand gevonden",
+  "This file format can’t be played here": "Dit bestandsformaat kan hier niet worden gespeeld",
+  "No player for this platform": "Geen speler voor dit platform",
+  "Playback is turned off": "Afspelen is uitgeschakeld",
+  "files without SHA-256": "bestanden zonder SHA-256",
+  "file without SHA-256": "bestand zonder SHA-256",
+  "games missing a playable copy": "games zonder speelbare kopie",
+  "game missing a playable copy": "game zonder speelbare kopie",
+  "covers to review": "hoezen te beoordelen",
+  "cover to review": "hoes te beoordelen",
+  "review records": "beoordelingsitems",
+  "review record": "beoordelingsitem",
+  "No recent scan records": "Geen recente scanrecords",
+  "Complete filtered view.": "Volledige gefilterde weergave.",
+  "Resolve group": "Groep oplossen",
+  "You can undo this right after, or reopen the group later from Resolved history.": "Je kunt dit meteen ongedaan maken of de groep later heropenen vanuit de opgeloste geschiedenis.",
+  "What did you check or decide?": "Wat heb je gecontroleerd of besloten?",
+  "Note (optional)": "Notitie (optioneel)",
+  "The review record in this group moves to Resolved history. Nothing in your source library is changed.": "Het beoordelingsitem in deze groep gaat naar de opgeloste geschiedenis. Er verandert niets in je bronbibliotheek.",
+  "Resolve this group?": "Deze groep oplossen?",
+  "Decision resolved.": "Beslissing opgelost.",
+  "This part of Ludarium could not be downloaded. The server may have been updated or the connection dropped. Your archive is unaffected.": "Dit deel van Ludarium kon niet worden gedownload. De server is mogelijk bijgewerkt of de verbinding is weggevallen. Je archief blijft onaangetast.",
+  "Something went wrong while showing this page. Your archive is unaffected, and the rest of Ludarium keeps working.": "Er ging iets mis bij het tonen van deze pagina. Je archief blijft onaangetast en de rest van Ludarium werkt gewoon verder.",
 };
 
 const originals = new WeakMap<Text, string>();
@@ -394,15 +449,15 @@ export function translateText(value: string, language: Language): string {
   const core = value.trim();
   if (!core) return value;
   const normalized = core.replace(/\s+/g, " ");
-  const direct = nl[core] ?? nl[normalized];
+  const direct = nl[core] ?? nl[normalized] ?? nlExtra[core] ?? nlExtra[normalized];
   if (direct) return `${leading}${direct}${trailing}`;
   const patterns: Array<[RegExp, (...parts: string[]) => string]> = [
     [/^([\d.,]+) decisions? · ([\d.,]+) items? shown$/, (a, b) => `${a} ${a === "1" ? "beslissing" : "beslissingen"} · ${b} ${b === "1" ? "item" : "items"} getoond`],
     [/^([\d.,]+) deferred · ([\d.,]+) shown$/, (a, b) => `${a} uitgesteld · ${b} getoond`],
     [/^([\d.,]+) resolved · ([\d.,]+) shown$/, (a, b) => `${a} opgelost · ${b} getoond`],
     [/^([\d.,]+) review records are consolidated into ([\d.,]+) exact grouped causes\.$/, (records, groups) => `${records} beoordelingsitems zijn samengevoegd tot ${groups} exacte gegroepeerde oorzaken.`],
-    [/^Page ([\d.,]+) of ([\d.,]+) · ([\d.,]+) grouped causes$/, (page, pages, groups) => `Pagina ${page} van ${pages} · ${groups} gegroepeerde oorzaken`],
-    [/^([\d.,]+) review records · ([\d.,]+) findings · ([\d.,]+) summaries$/, (reviews, findings, summaries) => `${reviews} beoordelingsitems · ${findings} bevindingen · ${summaries} samenvattingen`],
+    [/^Page ([\d.,]+) of ([\d.,]+) · ([\d.,]+) (?:grouped cause|grouped causes)$/, (page, pages, groups) => `Pagina ${page} van ${pages} · ${groups} ${nlPlural(groups, "gegroepeerde oorzaak", "gegroepeerde oorzaken")}`],
+    [/^([\d.,]+) (?:review record|review records) · ([\d.,]+) (?:finding|findings) · ([\d.,]+) (?:summary|summaries)$/, (reviews, findings, summaries) => `${reviews} ${nlPlural(reviews, "beoordelingsitem", "beoordelingsitems")} · ${findings} ${nlPlural(findings, "bevinding", "bevindingen")} · ${summaries} ${nlPlural(summaries, "samenvatting", "samenvattingen")}`],
     [/^([\d.,]+) of ([\d.,]+) supported games have a playable copy$/, (ready, supported) => `${ready} van ${supported} ondersteunde games hebben een speelbare kopie`],
     [/^([\d.,]+) of ([\d.,]+) supported games have a playable copy · ([\d.,]+) runtime-ready on this page$/, (ready, supported, pageReady) => `${ready} van ${supported} ondersteunde games hebben een speelbare kopie · ${pageReady} runtime-gereed op deze pagina`],
     [/^([\d.,]+) more match the current view\.$/, (count) => `${count} extra items passen bij de huidige weergave.`],
@@ -419,57 +474,57 @@ export function translateText(value: string, language: Language): string {
     [/^Connecting to the isolated (.+)…$/, (emulator) => `Verbinden met de geïsoleerde ${emulator}…`],
     [/^Preparing (.+)$/, (emulator) => `${emulator} voorbereiden`],
     [/^Toggle (.+) fullscreen$/, (emulator) => `Volledig scherm van ${emulator} wisselen`],
-    [/^Revision (\d+)( · latest)?$/, (sequence, latest) => `Revisie ${sequence}${latest ? " · nieuwste" : ""}`],
+    [/^Revision ([\d.,]+)( · latest)?$/, (sequence, latest) => `Revisie ${sequence}${latest ? " · nieuwste" : ""}`],
     [/^([\d.,]+) (item|items) · (Incomplete related file group|Unknown platform identification|Unknown content)$/, (n, _noun, reason) => `${n} ${n === "1" ? "item" : "items"} · ${({ "Incomplete related file group": "Onvolledige groep met bijbehorende bestanden", "Unknown platform identification": "Onbekende platformidentificatie", "Unknown content": "Onbekende inhoud" } as Record<string, string>)[reason]}`],
     [/^(.+) · Verify the companion files with a scan$/, (path) => `${path} · Controleer de bijbehorende bestanden met een scan`],
     [/^(.+) · Inspect the recorded decision$/, (path) => `${path} · Controleer de vastgelegde beslissing`],
     [/^(.+) · Verify integrity evidence before accepting the change\.$/, (path) => `${path} · Controleer integriteitsbewijs voordat je de wijziging aanvaardt.`],
     [/^(.+) · Classify this path group or add a scoped exclusion rule\.$/, (path) => `${path} · Classificeer deze padgroep of voeg een afgebakende uitsluitingsregel toe.`],
-    [/^This action is restricted to the (\d+) identifiers? in this preview\. If any reviewed identifier changes, the operation is rejected and must be reloaded\.$/, (n) => `Deze actie geldt uitsluitend voor ${n} ${n === "1" ? "item-id" : "item-id's"} in dit voorbeeld. Als een van deze identificatoren wijzigt, wordt de handeling geweigerd en moet je de gegevens opnieuw laden.`],
+    [/^This action is restricted to the ([\d.,]+) identifiers? in this preview\. If any reviewed identifier changes, the operation is rejected and must be reloaded\.$/, (n) => `Deze actie geldt uitsluitend voor ${n} ${n === "1" ? "item-id" : "item-id's"} in dit voorbeeld. Als een van deze identificatoren wijzigt, wordt de handeling geweigerd en moet je de gegevens opnieuw laden.`],
     [/^This action is restricted to ([\d.,]+) of ([\d.,]+) identifiers in this preview\. The remaining group stays available for a later exact operation\.$/, (loaded, total) => `Deze actie geldt uitsluitend voor ${loaded} van ${total} identificatoren in dit voorbeeld. De resterende groep blijft beschikbaar voor een latere exacte handeling.`],
     [/^Resolved (.+)$/, (date) => `Opgelost op ${date}`],
     [/^Exclude (.+)$/, (path) => `${path} uitsluiten`],
     [/^Accept (.+) platform$/, (platform) => `Platform ${platform} aanvaarden`],
-    [/^(\d+) games$/, (n) => `${n} games`],
-    [/^(\d+) more platforms$/, (n) => `${n} andere platformen`],
-    [/^(\d+) read-only libraries$/, (n) => `${n} alleen-lezen ${n === "1" ? "bibliotheek" : "bibliotheken"}`],
-    [/^Your libraries are online\. The last scan was (\d+) days ago\.$/, (n) => `Je bibliotheken zijn online. De laatste scan was ${n} dagen geleden.`],
+    [/^([\d.,]+) games$/, (n) => `${n} games`],
+    [/^([\d.,]+) more platforms$/, (n) => `${n} andere platformen`],
+    [/^([\d.,]+) (?:read-only library|read-only libraries)$/, (n) => `${n} alleen-lezen ${nlPlural(n, "bibliotheek", "bibliotheken")}`],
+    [/^Your libraries are online\. The last scan was ([\d.,]+) days ago\.$/, (n) => `Je bibliotheken zijn online. De laatste scan was ${n} dagen geleden.`],
     [/^Finished (.+)$/, (date) => `Voltooid op ${date}`],
-    [/^(\d+) sessions$/, (n) => `${n} sessies`],
-    [/^(\d+) items need attention$/, (n) => `${n} items vragen aandacht`],
-    [/^(\d+) files were present before$/, (n) => `${n} ${n === "1" ? "bestand was" : "bestanden waren"} eerder aanwezig`],
-    [/^(\d+) prioritized (issue needs|issues need) your input$/, (n) => `${n} ${n === "1" ? "geprioriteerd probleem vraagt" : "geprioriteerde problemen vragen"} je aandacht`],
-    [/^(\d+) minutes ago$/, (n) => `${n} minuten geleden`],
-    [/^(\d+) hours ago$/, (n) => `${n} uur geleden`],
-    [/^(\d+) days ago$/, (n) => `${n} dagen geleden`],
+    [/^([\d.,]+) sessions$/, (n) => `${n} sessies`],
+    [/^([\d.,]+) (?:item needs|items need) attention$/, (n) => `${n} ${nlPlural(n, "item vraagt", "items vragen")} aandacht`],
+    [/^([\d.,]+) (?:file was|files were) present before$/, (n) => `${n} ${nlPlural(n, "bestand was", "bestanden waren")} eerder aanwezig`],
+    [/^([\d.,]+) prioritized (issue needs|issues need) your input$/, (n) => `${n} ${n === "1" ? "geprioriteerd probleem vraagt" : "geprioriteerde problemen vragen"} je aandacht`],
+    [/^([\d.,]+) minutes ago$/, (n) => `${n} minuten geleden`],
+    [/^([\d.,]+) hours ago$/, (n) => `${n} uur geleden`],
+    [/^([\d.,]+) days ago$/, (n) => `${n} dagen geleden`],
     [/^1 minute ago$/, () => "1 minuut geleden"],
     [/^1 hour ago$/, () => "1 uur geleden"],
     [/^1 day ago$/, () => "1 dag geleden"],
     [/^1 session$/, () => "1 sessie"],
-    [/^(Quick|Deep|Integrity) · (Completed|Failed|Cancelled|Paused|Processing|Discovering)$/, (mode, state) => `${({ Quick: "Snel", Deep: "Volledig", Integrity: "Integriteit" } as Record<string, string>)[mode] ?? mode} · ${({ Completed: "Voltooid", Failed: "Mislukt", Cancelled: "Geannuleerd", Paused: "Gepauzeerd", Processing: "Verwerken", Discovering: "Ontdekken" } as Record<string, string>)[state] ?? state}`],
-    [/^Latest automation · (\d+) recorded$/, (n) => `Laatste automatisering · ${n} geregistreerd`],
-    [/^Show all (\d+)$/, (n) => `Alle ${n} tonen`],
-    [/^(\d+) of (\d+) items$/, (done, total) => `${done} van ${total} items`],
-    [/^Attempt (\d+) of (\d+) · (.+)$/, (attempt, total, duration) => `Poging ${attempt} van ${total} · ${duration}`],
-    [/^(\d+) of (\d+) present files have a cryptographic identity\.$/, (hashed, present) => `${hashed} van ${present} aanwezige bestanden hebben een cryptografische identiteit.`],
+    [/^(Quick|Deep|Full|Integrity) · (Completed|Failed|Cancelled|Paused|Processing|Discovering)$/, (mode, state) => `${({ Quick: "Snel", Deep: "Volledig", Full: "Volledig", Integrity: "Integriteit" } as Record<string, string>)[mode] ?? mode} · ${({ Completed: "Voltooid", Failed: "Mislukt", Cancelled: "Geannuleerd", Paused: "Gepauzeerd", Processing: "Verwerken", Discovering: "Ontdekken" } as Record<string, string>)[state] ?? state}`],
+    [/^Latest automation · ([\d.,]+) recorded$/, (n) => `Laatste automatisering · ${n} geregistreerd`],
+    [/^Show all ([\d.,]+)$/, (n) => `Alle ${n} tonen`],
+    [/^([\d.,]+) of ([\d.,]+) items$/, (done, total) => `${done} van ${total} items`],
+    [/^Attempt ([\d.,]+) of ([\d.,]+) · (.+)$/, (attempt, total, duration) => `Poging ${attempt} van ${total} · ${duration}`],
+    [/^([\d.,]+) of ([\d.,]+) present files have a cryptographic identity\.$/, (hashed, present) => `${hashed} van ${present} aanwezige bestanden hebben een cryptografische identiteit.`],
     [/^Full scan (.+)$/, (date) => `Volledige scan ${date}`],
     [/^last update (.+)$/, (date) => `laatste update ${date}`],
-    [/^Show (\d+) historical failures$/, (n) => `${n} historische fouten tonen`],
-    [/^(\d+) files checked$/, (n) => `${n} bestanden gecontroleerd`],
-    [/^(\d+) new$/, (n) => `${n} nieuw`],
-    [/^(\d+) changed$/, (n) => `${n} gewijzigd`],
-    [/^(\d+) moved$/, (n) => `${n} verplaatst`],
-    [/^(\d+) deleted$/, (n) => `${n} verwijderd`],
-    [/^(\d+) titles$/, (n) => `${n} titels`],
-    [/^(\d+) scanning$/, (n) => `${n} bezig met scannen`],
-    [/^Quick scan due · (\d+)d ago$/, (n) => `Snelle scan nodig · ${n} d geleden`],
+    [/^Show ([\d.,]+) historical failures$/, (n) => `${n} historische fouten tonen`],
+    [/^([\d.,]+) (?:file checked|files checked)$/, (n) => `${n} ${nlPlural(n, "bestand", "bestanden")} gecontroleerd`],
+    [/^([\d.,]+) new$/, (n) => `${n} nieuw`],
+    [/^([\d.,]+) changed$/, (n) => `${n} gewijzigd`],
+    [/^([\d.,]+) moved$/, (n) => `${n} verplaatst`],
+    [/^([\d.,]+) deleted$/, (n) => `${n} verwijderd`],
+    [/^([\d.,]+) titles$/, (n) => `${n} titels`],
+    [/^([\d.,]+) scanning$/, (n) => `${n} bezig met scannen`],
+    [/^Quick scan due · ([\d.,]+)d ago$/, (n) => `Snelle scan nodig · ${n} d geleden`],
     [/^on (.+)$/, (platform) => `op ${platform}`],
-    [/^Page (\d+) of (\d+)$/, (a, b) => `Pagina ${a} van ${b}`],
-    [/^(\d+) ready to play on this page$/, (n) => `${n} speelbaar op deze pagina`],
-    [/^(\d+)★ and up$/, (n) => `${n}★ en hoger`],
-    [/^(\d+) stored versions?$/, (n) => `${n} opgeslagen ${n === "1" ? "versie" : "versies"}`],
-    [/^(\d+) stored (version|versions) across (.+)\.$/, (n, _noun, platforms) => `${n} opgeslagen ${n === "1" ? "versie" : "versies"} voor ${platforms}.`],
-    [/^(\d+) (version|versions)$/, (n) => `${n} ${n === "1" ? "versie" : "versies"}`],
+    [/^Page ([\d.,]+) of ([\d.,]+)$/, (a, b) => `Pagina ${a} van ${b}`],
+    [/^([\d.,]+) ready to play on this page$/, (n) => `${n} speelbaar op deze pagina`],
+    [/^([\d.,]+)★ and up$/, (n) => `${n}★ en hoger`],
+    [/^([\d.,]+) stored versions?$/, (n) => `${n} opgeslagen ${nlPlural(n, "versie", "versies")}`],
+    [/^([\d.,]+) stored (version|versions) across (.+)\.$/, (n, _noun, platforms) => `${n} opgeslagen ${n === "1" ? "versie" : "versies"} voor ${platforms}.`],
+    [/^([\d.,]+) (version|versions)$/, (n) => `${n} ${n === "1" ? "versie" : "versies"}`],
     [/^Artwork: (.+)$/, (source) => `Hoes: ${nl[source] ?? source}`],
     [/^Add (.+) to wishlist$/, (title) => `${title} aan verlanglijst toevoegen`],
     [/^(.+) · target reached$/, (price) => `${price} · prijsdoel bereikt`],
@@ -477,12 +532,24 @@ export function translateText(value: string, language: Language): string {
     [/^Select (.+)$/, (title) => `${title} selecteren`],
     [/^Play (.+) in browser$/, (title) => `${title} in de browser spelen`],
     [/^Play (.+) in Ludarium's (.+) player$/, (title, player) => `${title} in Ludariums ${player}-speler spelen`],
-    [/^Record version (\d+)$/, (version) => `Recordversie ${version}`],
-    [/^(\d+) (conflict|conflicts)$/, (n) => `${n} ${n === "1" ? "conflict" : "conflicten"}`],
-    [/^of (\d+) supported platform entries$/, (n) => `van ${n} ondersteunde platformvermeldingen`],
-    [/^(\d+) files indexed$/, (n) => `${n} bestanden geïndexeerd`],
-    [/^All (\d+) platform entries are ready\. Switch the status filter to Ready or All to see them\.$/, (n) => `Alle ${n} platformvermeldingen zijn gereed. Zet het statusfilter op Gereed of Alles om ze te bekijken.`],
-    [/^Cheat catalog ready with (\d+) platform-specific files\.$/, (n) => `Cheatcatalogus gereed met ${n} platformspecifieke bestanden.`],
+    [/^Record version ([\d.,]+)$/, (version) => `Recordversie ${version}`],
+    [/^([\d.,]+) (conflict|conflicts)$/, (n) => `${n} ${n === "1" ? "conflict" : "conflicten"}`],
+    [/^of ([\d.,]+) supported platform entries$/, (n) => `van ${n} ondersteunde platformvermeldingen`],
+    [/^([\d.,]+) files indexed$/, (n) => `${n} bestanden geïndexeerd`],
+    [/^All ([\d.,]+) platform entries are ready\. Switch the status filter to Ready or All to see them\.$/, (n) => `Alle ${n} platformvermeldingen zijn gereed. Zet het statusfilter op Gereed of Alles om ze te bekijken.`],
+    [/^Cheat catalog ready with ([\d.,]+) platform-specific files\.$/, (n) => `Cheatcatalogus gereed met ${n} platformspecifieke bestanden.`],
+    [/^All ([\d.,]+) review records in this group move to Resolved history\. Nothing in your source library is changed\.$/, (n) => `Alle ${n} beoordelingsitems in deze groep gaan naar de opgeloste geschiedenis. Er verandert niets in je bronbibliotheek.`],
+    [/^([\d.,]+) (?:review record|review records) in ([\d.,]+) (?:grouped cause|grouped causes)\.$/, (records, groups) => `${records} ${nlPlural(records, "beoordelingsitem", "beoordelingsitems")} in ${groups} ${nlPlural(groups, "gegroepeerde oorzaak", "gegroepeerde oorzaken")}.`],
+    [/^([\d.,]+) (?:file is|files are) not identified yet$/, (n) => `${n} ${nlPlural(n, "bestand is", "bestanden zijn")} nog niet geïdentificeerd`],
+    [/^Older scans were pruned from the history\. The most recent recorded scan finished (.+); run a quick scan to refresh the catalog\.$/, (date) => `Oudere scans zijn uit de geschiedenis verwijderd. De meest recente geregistreerde scan is voltooid op ${date}; voer een snelle scan uit om de catalogus te vernieuwen.`],
+    [/^([\d.,]+) (?:review record|review records) in ([\d.,]+) (?:grouped cause|grouped causes)$/, (records, groups) => `${records} ${nlPlural(records, "beoordelingsitem", "beoordelingsitems")} in ${groups} ${nlPlural(groups, "gegroepeerde oorzaak", "gegroepeerde oorzaken")}`],
+    [/^([\d.,]+) (?:review record|review records) waiting in Attention$/, (n) => `${n} ${nlPlural(n, "beoordelingsitem wacht", "beoordelingsitems wachten")} in Aandacht`],
+    [/^([\d.,]+) (?:grouped cause|grouped causes)$/, (n) => `${n} ${nlPlural(n, "gegroepeerde oorzaak", "gegroepeerde oorzaken")}`],
+    [/^([\d.,]+) (?:selected cover needs|selected covers need) a quality decision$/, (n) => `${n} ${nlPlural(n, "geselecteerde hoes vraagt", "geselecteerde hoezen vragen")} een kwaliteitsbeslissing`],
+    [/^([\d.,]+) (?:present file does|present files do) not have a SHA-256 identity yet$/, (n) => `${n} ${nlPlural(n, "aanwezig bestand heeft", "aanwezige bestanden hebben")} nog geen SHA-256-identiteit`],
+    [/^([\d.,]+) (?:stored copy|stored copies)$/, (n) => `${n} ${nlPlural(n, "opgeslagen kopie", "opgeslagen kopieën")}`],
+    [/^(.+) couldn’t be displayed$/, (area) => `${nl[area] ?? area} kon niet worden weergegeven`],
+    ...nlExtraPatterns,
   ];
   for (const [pattern, replacement] of patterns) {
     const match = normalized.match(pattern);
@@ -504,9 +571,14 @@ function translateNode(node: Text, language: Language) {
   if (current !== next) node.nodeValue = next;
 }
 
+const translatedAttributes = ["aria-label", "placeholder", "title", "aria-valuetext"];
+const documentTitles: Record<Language, string> = {
+  en: "Ludarium — Game Archive Intelligence",
+  nl: "Ludarium — Inzicht in je gamearchief",
+};
 function translateElement(element: Element, language: Language) {
   if (element.closest('[data-l10n="off"]')) return;
-  for (const name of ["aria-label", "placeholder", "title"]) {
+  for (const name of translatedAttributes) {
     const current = element.getAttribute(name);
     if (!current) continue;
     let values = attributeOriginals.get(element);
@@ -536,6 +608,7 @@ export function useLocaleDocument(): LocaleController {
   const setLanguage = useCallback((next: Language) => { localStorage.setItem(languageStorageKey, next); setLanguageState(next); }, []);
   useEffect(() => {
     document.documentElement.lang = language;
+    document.title = documentTitles[language];
     translateTree(document.body, language);
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
@@ -549,7 +622,7 @@ export function useLocaleDocument(): LocaleController {
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["aria-label", "placeholder", "title"],
+      attributeFilter: translatedAttributes,
     });
     return () => observer.disconnect();
   }, [language]);

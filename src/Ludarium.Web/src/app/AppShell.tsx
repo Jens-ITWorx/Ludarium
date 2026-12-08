@@ -8,6 +8,8 @@ import { GlobalSearch } from "../components/GlobalSearch";
 import { GamepadNavigation } from "../components/GamepadNavigation";
 import { platformName } from "../api/client";
 import type { LocaleController } from "../i18n/locale";
+import { inertOutside, trapTab } from "../components/modal";
+import { BrandMark } from "../components/BrandMark";
 
 type ShellNavItem = {
   page: PrimaryRoute;
@@ -56,17 +58,19 @@ function itemActive(route: Route, item: ShellNavItem) {
 }
 
 const sectionLabels: Partial<Record<PrimaryRoute, Record<string, string>>> = {
-  Library: { games: "Games", collections: "Collections", platforms: "Platforms", windows: "Windows archive", files: "Advanced files" },
+  Library: { games: "Games", collections: "Collections", platforms: "Platforms", windows: "Windows installers", files: "Files · Advanced" },
   Wishlist: { all: "All wishes" },
+  // The same words as the tabs on each page: a breadcrumb that says "Review center" above a tab
+  // that says "Needs action" reads as two different places.
   Attention: {
-    all: "All evidence", decisions: "Review center", findings: "Findings", incomplete: "Incomplete sets",
-    changed: "Changed or damaged", unknown: "Unknown content", duplicates: "Duplicate space",
+    all: "All", decisions: "Needs action", findings: "Findings", incomplete: "Missing or incomplete",
+    changed: "Changed or damaged", unknown: "Unknown", duplicates: "Duplicate space",
     deferred: "Deferred", resolved: "Resolved history",
   },
-  Activity: { scans: "Scans & jobs", history: "Scan history", snapshots: "Snapshots", exports: "Exports" },
+  Activity: { scans: "Scans", history: "History", snapshots: "Snapshots", exports: "Exports" },
   Settings: {
     libraries: "Libraries", scanning: "Scanning", repair: "Playability & naming", catalogs: "Catalog sources",
-    platforms: "Platforms", firmware: "Firmware & keys", artwork: "Cover quality", appearance: "Appearance",
+    platforms: "Platforms", firmware: "Firmware & keys", artwork: "Cover quality", appearance: "Appearance", signin: "Sign-in",
     system: "System & diagnostics", advanced: "Advanced",
   },
 };
@@ -109,27 +113,18 @@ export function AppShell({
         setTimeout(() => mobileMoreButton.current?.focus(), 0);
         return;
       }
-      if (event.key === "Tab") {
-        const focusable = [...(mobileMoreSheet.current?.querySelectorAll<HTMLElement>("a[href], button:not([disabled])") ?? [])];
-        if (!focusable.length) return;
-        const first = focusable[0];
-        const last = focusable.at(-1)!;
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
+      trapTab(event, mobileMoreSheet.current);
     };
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const layer = mobileMoreSheet.current?.parentElement;
+    const restore = layer ? inertOutside(layer) : () => undefined;
     addEventListener("keydown", close);
     setTimeout(() => mobileMoreClose.current?.focus(), 0);
     return () => {
       document.body.style.overflow = previousOverflow;
       removeEventListener("keydown", close);
+      restore();
     };
   }, [mobileMore]);
   const lastScanAt = status?.lastIncrementalScanAt || status?.lastFullScanAt;
@@ -161,14 +156,22 @@ export function AppShell({
   };
   return (
     <div className={`app-shell page-${route.page.toLowerCase()}`}>
-      <div className="ambient-canvas" aria-hidden="true">
-        <i className="ambient-glow ambient-glow-one" />
-        <i className="ambient-glow ambient-glow-two" />
-        <span className="ambient-grid" />
-      </div>
-      <aside>
+      {/* Hash routing owns the URL fragment, so the link moves focus itself instead of navigating. */}
+      <a className="skip-link" href="#content" onClick={(event) => {
+        event.preventDefault();
+        // Lands on the page itself — its heading when it has one — rather than on the top bar,
+        // which would leave the search, language and account controls still to tab past.
+        const page = document.getElementById("content");
+        const heading = page?.querySelector<HTMLElement>("h1");
+        const target = heading ?? page;
+        if (!target) return;
+        if (target === heading && !heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+        target.focus();
+        target.scrollIntoView({ block: "start" });
+      }}>Skip to content</a>
+      <aside aria-label="Sidebar">
         <a className="brand" href={href("Home")} aria-label="Ludarium Home">
-          <span className="brand-mark"><i />L</span>
+          <BrandMark size={36} className="brand-mark" />
           <span>
             <b>Ludarium</b>
             <small>Your private game library</small>
@@ -217,24 +220,24 @@ export function AppShell({
                 : "Ctrl K"}
             </kbd>
           </button>
-          <span className="scan-state">
-            <i className={status?.activeScans ? "active" : scanIsStale ? "stale" : ""} />
-            {status?.activeScans
-              ? `${status.activeScans} scanning`
-              : scanIsStale
-                ? `Quick scan due · ${scanAgeDays}d ago`
-                : "Library ready"}
+          <span className={`scan-state ${status ? "" : "pending"}`}>
+            <i className={status?.activeScans ? "active" : scanIsStale ? "stale" : status ? "" : "pending"} />
+            {!status
+              ? "Checking library…"
+              : status.activeScans
+                ? `${status.activeScans} scanning`
+                : scanIsStale
+                  ? `Quick scan due · ${scanAgeDays}d ago`
+                  : "Library ready"}
           </span>
           <GamepadNavigation />
-          <div className="language-toggle" role="group" aria-label="Language / Taal">
+          <div className="language-toggle" role="group" aria-label="Language">
             <button className={language === "en" ? "active" : ""} aria-pressed={language === "en"} onClick={() => setLanguage("en")}>EN</button>
             <button className={language === "nl" ? "active" : ""} aria-pressed={language === "nl"} onClick={() => setLanguage("nl")}>NL</button>
           </div>
-          <button className="avatar" onClick={onSignOut} aria-label="Sign out">
-            LA
-          </button>
+          <AccountMenu language={language} setLanguage={setLanguage} onSignOut={onSignOut} />
         </header>
-        <div className="page">{children}</div>
+        <div className="page" id="content" tabIndex={-1}>{children}</div>
       </main>
       <nav className="mobile-nav" aria-label="Primary navigation">
         {playItems.slice(0, 2).map((item) => {
@@ -270,6 +273,99 @@ export function AppShell({
           setTimeout(() => searchButton.current?.focus(), 0);
         }}
       />
+    </div>
+  );
+}
+
+type ThemePreference = "system" | "light" | "dark";
+const themeChoices: Array<[ThemePreference, string]> = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+const readTheme = (): ThemePreference => {
+  try {
+    const value = localStorage.getItem("ludarium.theme");
+    return value === "light" || value === "dark" ? value : "system";
+  } catch {
+    return "system";
+  }
+};
+
+/**
+ * The account control. It used to sign out on a single click — the most consequential action in the
+ * top bar sat on the control people press to see who they are. It now opens a small panel with the
+ * theme, the language and a deliberate sign-out.
+ */
+function AccountMenu({ language, setLanguage, onSignOut }: {
+  language: LocaleController["language"];
+  setLanguage: LocaleController["setLanguage"];
+  onSignOut: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemePreference>(readTheme);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const close = (restoreFocus = true) => {
+    setOpen(false);
+    if (restoreFocus) setTimeout(() => button.current?.focus(), 0);
+  };
+  useEffect(() => {
+    if (!open) return;
+    setTheme(readTheme());
+    setTimeout(() => panel.current?.querySelector<HTMLElement>("button")?.focus(), 0);
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); close(); }
+    };
+    const pointer = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!panel.current?.contains(target) && !button.current?.contains(target)) close(false);
+    };
+    const focus = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      if (target && !panel.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+    };
+    addEventListener("keydown", key, true);
+    addEventListener("pointerdown", pointer);
+    addEventListener("focusin", focus);
+    return () => {
+      removeEventListener("keydown", key, true);
+      removeEventListener("pointerdown", pointer);
+      removeEventListener("focusin", focus);
+    };
+  }, [open]);
+  const chooseTheme = (next: ThemePreference) => {
+    try { localStorage.setItem("ludarium.theme", next); } catch { /* storage unavailable: the choice lasts this session */ }
+    setTheme(next);
+    dispatchEvent(new Event("ludarium:theme"));
+  };
+  return (
+    <div className="account-menu">
+      <button ref={button} className="avatar on-dark" aria-label="Account and preferences" aria-expanded={open} aria-controls="account-panel" onClick={() => (open ? close() : setOpen(true))}>
+        LA
+      </button>
+      {open && (
+        <div ref={panel} id="account-panel" className="account-panel" role="region" aria-label="Account and preferences">
+          <div className="account-identity">
+            <span className="avatar on-dark" aria-hidden="true">LA</span>
+            <span><b>Local administrator</b><small>Signed in with this server’s token</small></span>
+          </div>
+          <div className="account-group" role="group" aria-label="Theme">
+            <span>Theme</span>
+            <div className="account-segments">
+              {themeChoices.map(([value, label]) => (
+                <button key={value} className={theme === value ? "active" : ""} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="account-group" role="group" aria-label="Language">
+            <span>Language</span>
+            <div className="account-segments">
+              <button className={language === "en" ? "active" : ""} aria-pressed={language === "en"} onClick={() => setLanguage("en")} data-l10n="off" lang="en">English</button>
+              <button className={language === "nl" ? "active" : ""} aria-pressed={language === "nl"} onClick={() => setLanguage("nl")} data-l10n="off" lang="nl">Nederlands</button>
+            </div>
+          </div>
+          <button className="account-sign-out" onClick={() => { setOpen(false); onSignOut(); }}>
+            Sign out
+          </button>
+        </div>
+      )}
     </div>
   );
 }

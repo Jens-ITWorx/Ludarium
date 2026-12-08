@@ -206,7 +206,7 @@ if [ "$browser_gate_mode" = "docker" ]; then
     -e PLAYWRIGHT_BASE_URL="http://127.0.0.1:$candidate_port" \
     -e LUDARIUM_ADMIN_TOKEN \
     -v "$source_archive:/source.tar:ro" -w /work "$playwright_image" \
-    sh -lc 'tar -xf /source.tar -C /work --strip-components=2 src/Ludarium.Web && (npm ci --ignore-scripts || (sleep 5 && npm ci --ignore-scripts) || (sleep 15 && npm ci --ignore-scripts)) && node node_modules/vitest/vitest.mjs run --maxWorkers=4 && node node_modules/typescript/bin/tsc --noEmit && node node_modules/vite/bin/vite.js build && npm audit --audit-level=high && node e2e/workflows.mjs && node e2e/game-data-vault.mjs && node e2e/accessibility.mjs'
+    sh -lc 'tar -xf /source.tar -C /work --strip-components=1 src/Ludarium.Web src/Ludarium.Application src/Ludarium.Infrastructure && cd /work/Ludarium.Web && (npm ci --ignore-scripts || (sleep 5 && npm ci --ignore-scripts) || (sleep 15 && npm ci --ignore-scripts)) && node node_modules/vitest/vitest.mjs run --maxWorkers=4 && node node_modules/typescript/bin/tsc --noEmit && node node_modules/vite/bin/vite.js build && npm audit --audit-level=high && node e2e/workflows.mjs && node e2e/game-data-vault.mjs && node e2e/accessibility.mjs'
 else
   printf 'browser gate delegated: run the checked-in Playwright workflows against http://HOST:%s before promotion\n' "$candidate_port"
 fi

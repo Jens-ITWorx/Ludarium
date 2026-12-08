@@ -35,6 +35,7 @@ public static class ArtworkQuality
             ["wii"] = 5m / 7m,
             ["wii-u"] = 5m / 7m,
             ["switch"] = 5m / 8m,
+            ["switch2"] = 5m / 8m,
             ["gb"] = 1m / 1m,
             ["gbc"] = 1m / 1m,
             ["gba"] = 1m / 1m,
@@ -110,9 +111,7 @@ public static class ArtworkQuality
         // It remains useful provenance, but must never satisfy Ludarium's retail-cover contract.
         if (source.Equals("Steam", StringComparison.OrdinalIgnoreCase)) return 0;
         ratio ??= (decimal)width.Value / height.Value;
-        var expected = source.Equals("SteamDigital", StringComparison.OrdinalIgnoreCase)
-            ? 2m / 3m
-            : ExpectedRatio(platform);
+        var expected = ExpectedImageRatio(source, platform);
         var deviation = Math.Abs(ratio.Value - expected) / expected;
         decimal score = 0;
         if (deviation <= 0.06m) score += 50;
@@ -136,10 +135,16 @@ public static class ArtworkQuality
         return RetailRatios.TryGetValue(id, out var ratio) ? ratio : 2m / 3m;
     }
 
-    public static bool MatchesRetailProfile(GameArtwork artwork, string? platform) =>
-        !artwork.Source.Equals("Steam", StringComparison.OrdinalIgnoreCase) &&
-        (artwork.Source.Equals("Uploaded", StringComparison.OrdinalIgnoreCase) ||
-        artwork.AspectRatio is { } ratio && Math.Abs(ratio - ExpectedRatio(platform)) / ExpectedRatio(platform) <= 0.12m);
+    private static decimal ExpectedImageRatio(string source, string? platform) =>
+        source.Equals("SteamDigital", StringComparison.OrdinalIgnoreCase) ? 2m / 3m : ExpectedRatio(platform);
+
+    public static bool MatchesRetailProfile(GameArtwork artwork, string? platform)
+    {
+        var expected = ExpectedImageRatio(artwork.Source, platform ?? artwork.Platform);
+        return !artwork.Source.Equals("Steam", StringComparison.OrdinalIgnoreCase) &&
+            (artwork.Source.Equals("Uploaded", StringComparison.OrdinalIgnoreCase) ||
+             artwork.AspectRatio is { } ratio && Math.Abs(ratio - expected) / expected <= 0.12m);
+    }
 
     public static GameArtwork EvaluateForPlatform(GameArtwork artwork, string? platform)
     {

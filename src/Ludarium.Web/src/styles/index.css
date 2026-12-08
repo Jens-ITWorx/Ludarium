@@ -1,0 +1,3 @@
+/* app.css is the older stylesheet; strak.css (ADR 0096) overrides it whatever its selector weight. */
+@import "./app.css" layer(legacy);
+@import "./strak.css";

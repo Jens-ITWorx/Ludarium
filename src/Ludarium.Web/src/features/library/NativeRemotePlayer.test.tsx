@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Game, NativeRemotePlayerSession } from "../../api/types";
+import { ApiError } from "../../api/client";
 import { NativeRemotePlayer } from "./NativeRemotePlayer";
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
-vi.mock("../../api/client", () => ({
+vi.mock("../../api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/client")>()),
   api: (...args: unknown[]) => apiMock(...args),
   bytes: (value: number) => `${value} B`,
 }));
@@ -53,14 +55,37 @@ describe("NativeRemotePlayer", () => {
     apiMock.mockReset();
   });
 
-  it("reports the iframe load as connected", () => {
+  it("reports an untracked iframe load as opened", () => {
     renderPlayer(edenSession);
 
     fireEvent.load(screen.getByTitle("Switch Fixture — embedded Eden player"));
 
-    expect(screen.getByRole("status")).toHaveTextContent("Player connected");
+    expect(screen.getByRole("status")).toHaveTextContent("Player opened");
     expect(screen.queryByText("Preparing Eden")).not.toBeInTheDocument();
     expect(screen.getByText(/launched directly in Eden/)).toBeInTheDocument();
+  });
+
+  it("tracks the Switch 2 stream separately from frame load and can reload after a disconnect", async () => {
+    vi.useFakeTimers();
+    apiMock.mockResolvedValueOnce({ connected: false })
+      .mockResolvedValueOnce({ connected: true })
+      .mockResolvedValueOnce({ connected: false })
+      .mockRejectedValueOnce(new ApiError("Session ended", 404));
+    renderPlayer({ ...edenSession, player: "switch2", emulator: "Eglantine" });
+    await act(async () => undefined);
+    const frame = screen.getByTitle(/embedded Eglantine player/);
+    fireEvent.load(frame);
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for the stream");
+
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(screen.getByRole("status")).toHaveTextContent("Stream connected");
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(screen.getByRole("status")).toHaveTextContent("Stream disconnected");
+    fireEvent.click(screen.getByRole("button", { name: "Reload player" }));
+    expect(screen.getByTitle(/embedded Eglantine player/)).not.toBe(frame);
+
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(screen.getByRole("status")).toHaveTextContent("Session ended");
   });
 
   it("stops blocking the player when a cross-origin load event is delayed", () => {

@@ -1,0 +1,1077 @@
+/*
+ * Strak (ADR 0096): the calm, square layer.
+ *
+ * app.css is imported into the cascade layer `legacy` (see index.css), so every rule here wins over it
+ * regardless of selector weight. This file says what the product looks like now; app.css is the
+ * sediment it overrides. Rules:
+ *   - Surfaces are flat: one fill per level, a 1 px hairline, no gradient, glow, blur or resting shadow.
+ *     Only things that float above the page (drawer, dialogs, menus) cast a shadow.
+ *   - A frame marks something you can act on or a group of fields. Sections are separated by space and
+ *     headings, not by putting each one in its own box.
+ *   - No decoration that carries no information: ambient glows, rings, orbs, textures, film shades and
+ *     the little illustrations in empty states are gone.
+ *   - Colour means something: amber is the one primary action, green is good, orange needs attention.
+ */
+
+:root {
+  --line: var(--border);
+  --control-height: 36px;
+  --shadow-float: 0 16px 40px var(--shadow-ink-strong);
+}
+
+/* ---------- Page ---------- */
+body,
+.app-shell,
+:root[data-theme="light"] body {
+  background: var(--bg);
+}
+body:before,
+body:after,
+.app-shell:before,
+.app-shell:after { content: none; }
+
+/* ---------- Surfaces ---------- */
+.home-status,
+.page-home .home-status,
+.metric,
+.page-home .metric,
+.collection-toolbar,
+.page-library .collection-toolbar,
+.tabs,
+.page-library .page > .tabs,
+.home-recent-list > article,
+.home-play-lead,
+.home-wishlist-list > a,
+.wishlist-hero,
+.wishlist-toolbar,
+.wishlist-card,
+.detail-lead,
+.play-panel,
+.play-panel.ready,
+.game-tile,
+.page-library .game-tile,
+.game-tile .game-card-copy,
+.game-card > span:last-child,
+.platform-grid > a,
+.archive-atlas-map,
+.archive-atlas-map li > a,
+.archive-atlas-ledger,
+.vault-intro,
+.vault-card,
+.empty,
+.scan-launch,
+.repair-summary article,
+.platform-navigator,
+.library-platform-rail > a,
+.page-library .library-platform-rail > a,
+.switch-runtime-card,
+.achievement-summary,
+.attention-workbench-summary > span,
+.attention-workbench-summary p,
+.scan-story,
+.attention-evidence-story,
+.collection-map-empty,
+.login-card,
+.platform-visual,
+.hardware-portrait,
+.detail-section,
+.dialog,
+.settings-nav,
+.panel,
+.card {
+  background: var(--surface);
+  background-image: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  text-shadow: none;
+}
+:root[data-theme="light"] .home-status,
+:root[data-theme="light"] .page-home .home-status,
+:root[data-theme="light"] .metric,
+:root[data-theme="light"] .home-recent-list > article,
+:root[data-theme="light"] .home-wishlist-list > a,
+:root[data-theme="light"] .wishlist-hero,
+:root[data-theme="light"] .detail-lead,
+:root[data-theme="light"] .game-tile .game-card-copy,
+:root[data-theme="light"] .game-card > span:last-child,
+:root[data-theme="light"] .archive-atlas-map,
+:root[data-theme="light"] .archive-atlas-map li > a,
+:root[data-theme="light"] .archive-atlas-ledger,
+:root[data-theme="light"] .vault-intro,
+:root[data-theme="light"] .vault-card,
+:root[data-theme="light"] .platform-visual,
+:root[data-theme="light"] .login-shell {
+  background: var(--surface);
+  background-image: none;
+  box-shadow: none;
+}
+.home-status,
+.metric,
+.home-recent-list > article,
+.home-play-lead,
+.wishlist-hero,
+.detail-lead,
+.play-panel,
+.game-tile,
+.platform-grid > a,
+.archive-atlas-ledger,
+.collection-toolbar,
+.tabs,
+.empty,
+.scan-launch {
+  border: 1px solid var(--line);
+}
+
+/* Hover answers the pointer with a border, nothing else. */
+.metric:hover,
+.home-recent-list > article:hover,
+.home-wishlist-list > a:hover,
+.wishlist-card:hover,
+.platform-grid > a:hover,
+.archive-atlas-map li > a:hover,
+.library-platform-rail > a:hover,
+.global-search:hover {
+  background: var(--surface-2);
+  box-shadow: none;
+  transform: none;
+}
+.page-library .game-tile:hover,
+.game-card:hover { transform: none; box-shadow: none; }
+
+/* What floats over the page keeps one shadow, so it reads as on top. */
+.overlay > .drawer,
+.dialog,
+.account-panel,
+.mobile-more-sheet,
+.command-palette {
+  background: var(--surface);
+  background-image: none;
+  backdrop-filter: none;
+  box-shadow: var(--shadow-float);
+}
+
+/* ---------- Decoration that carried no information ---------- */
+.home-status:before,
+.home-status:after,
+.page-home .home-status:before,
+.page-home .home-status:after,
+.home-status-film-shade,
+.page-home .home-status-film-shade,
+.metric:before,
+.metric:after,
+.page-home .metric:before,
+.wishlist-hero:after,
+.wishlist-orb,
+.detail-lead:before,
+.detail-lead:after,
+.archive-atlas-map:after,
+.brand:after,
+.app-shell > aside:before,
+.app-shell > aside:after,
+.hardware-portrait::after,
+.empty-visual,
+.empty-library .empty-visual,
+.collection-map-empty > :first-child[aria-hidden="true"],
+.empty > svg[aria-hidden="true"],
+.empty > [aria-hidden="true"]:first-child {
+  display: none;
+}
+
+/* ---------- Shell ---------- */
+.app-shell > aside,
+:root[data-theme="light"] .app-shell > aside {
+  background: var(--nav);
+  background-image: none;
+  box-shadow: none;
+  border-right: 1px solid var(--line);
+}
+.brand {
+  margin: 0 0 18px;
+  padding: 4px 6px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.brand-mark { box-shadow: none; }
+.nav-section-label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.app-shell aside nav a,
+.app-shell aside > nav > .nav-group > a {
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  box-shadow: none;
+  transform: none;
+}
+.app-shell aside nav a:hover,
+.app-shell aside > nav > .nav-group > a:hover {
+  background: var(--tint);
+  transform: none;
+}
+.app-shell aside nav a.active,
+.app-shell aside > nav > .nav-group > a.active,
+:root[data-theme="light"] .app-shell aside nav a.active {
+  border: 0;
+  background: var(--tint-strong);
+  box-shadow: inset 2px 0 var(--accent);
+  color: var(--text);
+}
+.app-shell aside > nav > .nav-group > a:before { content: none; }
+.app-shell aside nav a,
+.app-shell aside nav a span { color: var(--muted); }
+.app-shell aside nav a:hover,
+.app-shell aside nav a:hover span,
+.app-shell aside nav a.active,
+.app-shell aside nav a.active span { color: var(--text); }
+.safety-note {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.topbar {
+  background: var(--bg);
+  background-image: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  border-bottom: 1px solid var(--line);
+}
+.topbar b[aria-hidden="true"] { color: var(--muted); }
+.global-search span,
+.global-search kbd { color: var(--muted); }
+/* The atlas numbered its platforms 01, 02, … although they are no sequence. */
+.archive-atlas-index { display: none; }
+.archive-atlas-map li em { color: var(--muted); }
+/* The map has no heading of its own: the section title says what it is. Small regions stay inside
+   their own bounds and drop lines from the bottom up; the full name is in each region's title. */
+@media (min-width: 701px) {
+  .archive-atlas-map ol { inset: 10px; }
+  .archive-atlas-map li > a { min-width: 0; min-height: 0; }
+}
+.archive-atlas-tile-copy em,
+.archive-atlas-sources > span,
+.archive-atlas-sources small { font-family: inherit; letter-spacing: 0; }
+.archive-atlas-sources > span { font-weight: 600; font-size: 12px; }
+.archive-atlas-ledger dd { font-family: inherit; letter-spacing: 0; }
+@container (max-height: 96px) {
+  .archive-atlas-tile-copy em { display: none; }
+}
+@container (max-height: 70px) {
+  .archive-atlas-tile-copy small { display: none; }
+  .archive-atlas-map li > a { padding: 8px 10px; }
+  .archive-atlas-tile-copy { padding-bottom: 4px; }
+}
+@container (max-height: 44px) or (max-width: 56px) {
+  .archive-atlas-tile-copy { display: none; }
+}
+/* On a phone the regions become rows. The number column they once had is gone, so the name, count
+   and size share one line instead of squeezing into it. */
+@media (max-width: 700px) {
+  .archive-atlas-map li > a { grid-template-columns: minmax(0, 1fr); min-height: 52px; }
+  .archive-atlas-tile-copy { display: flex; align-items: baseline; gap: 10px; }
+  .archive-atlas-tile-copy b { flex: 1 1 auto; min-width: 0; font-size: 14px; }
+  .archive-atlas-tile-copy small,
+  .archive-atlas-tile-copy em { flex: 0 0 auto; margin: 0; }
+}
+.global-search {
+  background: var(--surface);
+  background-image: none;
+  box-shadow: none;
+}
+.avatar { background: var(--surface-2); background-image: none; box-shadow: none; }
+
+/* ---------- Type ---------- */
+.page-heading h1 {
+  background: none;
+  color: var(--text);
+  -webkit-text-fill-color: var(--text);
+  text-shadow: none;
+}
+/* Labels are sentence case and quiet; tracking out capitals was decoration. */
+.eyebrow,
+.page-kicker,
+.play-panel-kicker,
+.login-card-kicker,
+.platform-facts small,
+.detail-row > em,
+.platform-subnav-label,
+.collection-divider,
+.attention-workbench-summary small,
+.wishlist-card-status,
+.wishlist-cover i,
+.home-wishlist-list em,
+.hardware-portrait-caption b,
+.platform-card-title > small,
+.topbar-context,
+.collection-index > button em,
+.vault-evidence small,
+.media-kind,
+.firmware-list dt,
+.switch-runtime-checks dt,
+.pipeline-state,
+.cover-placeholder small,
+.archive-proof-strip small,
+.account-group > span,
+.mobile-more-sheet > header span {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.eyebrow:before,
+.page-home .home-status .eyebrow:before { content: none; }
+/* Section labels that only repeated the heading under them. */
+.page-kicker,
+.login-eyebrow,
+.login-card-kicker,
+.home-status .eyebrow,
+.archive-atlas-ledger > .eyebrow,
+.cover-placeholder small { display: none; }
+
+/* ---------- Controls ---------- */
+.quick-play,
+.quick-play:hover {
+  background: var(--good);
+  background-image: none;
+  color: #03120f;
+  box-shadow: none;
+  filter: none;
+  transform: none;
+}
+:root[data-theme="light"] .quick-play { color: #fff; }
+.language-toggle button.active,
+:root[data-theme="light"] .language-toggle button.active {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  background-image: none;
+  color: var(--text);
+}
+.status-pill,
+.severity-pill,
+.filter-chips button,
+.tag-cloud button,
+.home-status-summary span {
+  border-radius: var(--radius-sm);
+}
+
+/* ---------- Home ---------- */
+.home-shelf { margin-top: 30px; }
+/* The game you are playing: its own cover, blurred, fills the card behind it (as on the game page). */
+.home-play-lead,
+:root[data-theme="light"] .home-play-lead { position: relative; isolation: isolate; overflow: hidden; padding: 22px; container-type: inline-size; }
+.home-play-lead .artwork-preview-backdrop {
+  position: absolute;
+  inset: -80px auto -80px -80px;
+  width: calc(100cqw + 160px);
+  z-index: -1;
+  background-size: cover;
+  background-position: center;
+  filter: blur(46px) saturate(1.1);
+  opacity: .26;
+  pointer-events: none;
+}
+:root[data-theme="light"] .home-play-lead .artwork-preview-backdrop { opacity: .2; }
+.home-play-lead .home-recent-cover img { z-index: 1; }
+.home-play-lead .home-recent-cover { overflow: visible; }
+/* Smaller recent games share one thumbnail size, standing on the same baseline. */
+.home-recent-list .home-recent-cover,
+.home-recent-list .home-recent-cover.has-artwork,
+.home-recent-list .home-recent-cover:not([data-platform]).has-artwork {
+  position: relative;
+  width: 54px;
+  max-width: 54px;
+  min-width: 0;
+  max-height: none;
+  aspect-ratio: 3 / 4;
+  padding: 0;
+  border: 0;
+  background: var(--surface-2);
+}
+.home-recent-list .home-recent-cover.has-artwork { background: none; }
+.home-recent-list .home-recent-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  object-position: center bottom;
+  border-radius: var(--radius-sm);
+}
+/* The game you are playing gets a real cover, not a 72 px thumbnail. */
+.home-play-lead .home-recent-cover,
+.home-play-lead .home-recent-cover.has-artwork,
+.home-play-lead .home-recent-cover:not([data-platform]).has-artwork {
+  position: relative;
+  width: 116px;
+  max-width: 116px;
+  max-height: none;
+  aspect-ratio: 3 / 4;
+  padding: 0;
+  border: 0;
+  background: var(--surface-2);
+}
+.home-play-lead .home-recent-cover.has-artwork { background: none; }
+.home-play-lead .home-recent-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  object-position: center bottom;
+  border-radius: var(--radius-control);
+}
+@media (max-width: 640px) {
+  .home-play-lead { grid-template-columns: 84px minmax(0, 1fr); gap: 14px; }
+  .home-play-lead .home-recent-cover,
+  .home-play-lead .home-recent-cover.has-artwork,
+  .home-play-lead .home-recent-cover:not([data-platform]).has-artwork { width: 84px; max-width: 84px; }
+  .home-play-lead .home-recent-actions { grid-column: 1 / -1; }
+}
+/* Shelves (RomM-like): a row of covers or hardware you can scroll sideways, each with its name below. */
+.home-shelf .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.home-shelf .section-heading h2 { margin: 0; font-size: 18px; }
+.home-shelf-row,
+.home-platform-row {
+  display: grid;
+  grid-auto-flow: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0 0 10px;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+/* The shelf lines covers up on one height and lets each keep its own width, like a real shelf: a wide
+   handheld box no longer sits low in a tall frame with empty space above it. */
+.home-shelf-row { --shelf-cover-height: 196px; grid-auto-columns: max-content; align-items: end; }
+.home-platform-row { grid-auto-columns: 132px; gap: 12px; }
+.home-shelf-row li,
+.home-platform-row li { scroll-snap-align: start; min-width: 0; }
+.home-shelf-row a { display: grid; gap: 8px; color: var(--text); text-decoration: none; }
+/* The title takes the cover's width and never widens it. */
+.home-shelf-row a > span { width: 0; min-width: 100%; overflow: hidden; font-size: 13px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.home-shelf-row a:hover > span,
+.home-shelf-row a:focus-visible > span { color: var(--accent); }
+.home-shelf-cover.artwork-preview,
+.home-shelf-cover.artwork-preview:not([data-platform]) {
+  position: relative;
+  width: calc(var(--shelf-cover-height) * .75);
+  height: var(--shelf-cover-height);
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  font-size: 22px;
+}
+.home-shelf-cover.artwork-preview.has-artwork {
+  width: auto;
+  height: var(--shelf-cover-height);
+  max-width: none;
+  max-height: none;
+  background: none;
+}
+.home-shelf-cover.artwork-preview.has-artwork img {
+  display: block;
+  width: auto;
+  /* A percentage height does not resolve in the preview's grid cell; the shelf height does. */
+  height: var(--shelf-cover-height);
+  max-width: none;
+  max-height: none;
+  border-radius: var(--radius-control);
+}
+@media (max-width: 520px) {
+  .home-shelf-row { --shelf-cover-height: 156px; }
+}
+.home-shelf-row a:hover .home-shelf-cover img { outline: 2px solid var(--accent); outline-offset: 2px; }
+.home-platform-row a {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 14px 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  text-align: center;
+  text-decoration: none;
+}
+.home-platform-row a:hover,
+.home-platform-row a:focus-visible { border-color: var(--accent); background: var(--surface-2); }
+.home-platform-row .hardware-portrait,
+.home-platform-row .hardware-portrait.compact {
+  width: 100%;
+  height: 64px;
+  margin-bottom: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.home-platform-row .hardware-portrait img { width: 100%; height: 100%; object-fit: contain; filter: none; transform: none; }
+.home-platform-row .hardware-portrait-light { display: none; }
+.home-platform-row b { font-size: 12px; line-height: 1.25; }
+.home-platform-row small { color: var(--muted); font-size: 12px; }
+/* Every recent game fills the row; three columns left a hole when two cards followed the lead. */
+.home-recent-list { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+/* In the narrow column the heading and its link stack instead of squeezing the heading onto three lines. */
+.home-columns .section-heading { display: grid; justify-content: start; gap: 6px; }
+.collection-map-empty {
+  border: 1px dashed var(--line);
+  background: var(--surface);
+  background-image: none;
+}
+.collection-map-empty > span { display: none; }
+.collection-map-empty p { color: var(--text); }
+.collection-map-empty small { color: var(--muted); }
+
+/* ---------- Wishlist ---------- */
+/* The decorative orb took the first column; without it the summary starts at the edge. */
+.wishlist-hero { grid-template-columns: auto minmax(260px, 1fr); min-height: 0; padding: 20px 24px; }
+.wishlist-hero small { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0; }
+
+/* ---------- Empty states ---------- */
+/* With the illustrations gone, an empty state is its heading, one line and its action, close together. */
+.empty {
+  min-height: 0;
+  padding: 32px 24px;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  text-align: center;
+  border-style: dashed;
+}
+.empty > * { margin: 0; }
+
+/* ---------- Attention ---------- */
+.attention-filters .compact-choice {
+  align-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.attention-filters .compact-choice input { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; }
+
+/* ---------- Library ---------- */
+/* The cover is the tile (RomM-like): no frame around it, the art at its own proportions standing on a
+   common baseline, and only the title and platform under it. Dense enough to browse a shelf at a glance. */
+.game-browser.grid,
+.page-library .game-browser.grid { grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 22px 16px; }
+.game-browser.grid.density-compact { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 16px 12px; }
+.game-browser.grid .game-tile,
+.page-library .game-browser.grid .game-tile {
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+.game-browser.grid .game-card { display: grid; gap: 8px; padding: 0; background: none; border: 0; text-align: left; }
+.game-browser.grid .cover,
+.game-browser.grid .cover.has-artwork {
+  aspect-ratio: 3 / 4;
+  padding: 0;
+  background: none;
+  border: 0;
+  overflow: visible;
+}
+.game-browser.grid .cover .cover-art-backdrop { display: none; }
+.game-browser.grid .cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  border-radius: var(--radius-control);
+  filter: none;
+  transform: none;
+}
+.game-browser.grid .cover.generated-artwork,
+.game-browser.grid .cover.cover-loading { border-radius: var(--radius-control); background: var(--surface-2); }
+.game-browser.grid .game-card-copy,
+.game-browser.grid .game-card > span:last-child {
+  display: grid;
+  gap: 2px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.game-browser.grid .game-card-copy b {
+  overflow: hidden;
+  font: 600 13px/1.3 var(--font-body);
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.game-browser.grid .game-card-copy small { color: var(--muted); font-size: 12px; }
+.game-browser.grid .game-card-copy em { display: none; }
+.game-browser.grid .game-card-copy > * { margin: 0; min-height: 0; display: block; }
+.collection-toolbar,
+.page-library .collection-toolbar { position: static; top: auto; }
+.game-browser.grid .game-card:hover .game-card-copy b,
+.game-browser.grid .game-card:focus-visible .game-card-copy b { color: var(--accent); }
+.game-browser.grid .game-card:hover .cover img { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Play sits on the cover's lower edge, small, and does not hide the art. */
+.game-browser.grid .game-card-play { top: auto; right: 8px; bottom: 58px; flex-direction: row; gap: 6px; }
+.game-browser.grid .game-card-play .play-ready { display: none; }
+.game-browser.grid .quick-play { min-width: 0; min-height: 28px; padding: 0 10px; font-size: 12px; }
+.game-browser.grid .game-select { top: 6px; left: 6px; }
+/* The heading kept a 118 px block for a photograph that is gone; it sat at the bottom of empty space. */
+.page-library .page-heading { min-height: 0; padding-top: 0; }
+/* "Browse your game collection first…" described the page instead of helping on it; the covers say it. */
+.library-games-heading p { display: none; }
+.page-library .page-heading.library-games-heading { margin-bottom: 14px; justify-content: flex-start; align-items: flex-start; }
+.cover:after,
+.cover.has-artwork:after,
+.cover.has-artwork:before,
+.cover:before { box-shadow: none; }
+.game-card > span:last-child:before { content: none; }
+
+/* A destructive action had no style of its own and fell back to the browser's grey button. */
+button.danger:not(.primary) {
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+  background: transparent;
+  color: var(--danger);
+}
+button.danger:not(.primary):hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+/* One control height in the filter bar; it mixed 29, 34, 38 and 44 px controls in one row. */
+.collection-toolbar :is(input:not([type="checkbox"]):not([type="radio"]), select, button, .button) {
+  min-height: var(--control-height);
+  height: var(--control-height);
+  padding-block: 0;
+  border-radius: var(--radius-control);
+}
+.collection-toolbar [role="group"] button,
+.collection-toolbar .segmented button { height: calc(var(--control-height) - 2px); min-height: 0; }
+
+/* A platform's shelf opens with its hardware, name and size (RomM-like). */
+.platform-hero {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+  margin: 4px 0 18px;
+}
+.platform-hero .hardware-portrait,
+.platform-hero .hardware-portrait.compact {
+  width: 120px;
+  height: 88px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.platform-hero .hardware-portrait img { width: 100%; height: 100%; object-fit: contain; filter: none; transform: none; }
+.platform-hero .hardware-portrait-light { display: none; }
+.platform-hero h2 { margin: 0 0 4px; font: 700 clamp(22px, 2.4vw, 30px)/1.1 var(--font-display); }
+.platform-hero p { margin: 0; color: var(--muted); }
+/* The platform rail: quiet chips, the current one marked by the accent. */
+.library-platform-rail > a,
+.page-library .library-platform-rail > a {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  opacity: 1;
+}
+.library-platform-rail > a small { color: var(--muted); }
+.library-platform-rail > a.active,
+.page-library .library-platform-rail > a.active { border-color: var(--accent); background: var(--surface-2); }
+
+/* Platform chips are names and counts only; thumbnail hardware at 24 px read as black squares. */
+.library-platform-rail { gap: 8px; }
+.library-platform-rail > a,
+.page-library .library-platform-rail > a {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-height: 0;
+  padding: 7px 12px;
+  border-radius: var(--radius-control);
+  white-space: nowrap;
+}
+.library-platform-rail > a .hardware-portrait,
+.library-platform-rail .platform-rail-all,
+.library-platform-rail .platform-rail-overview > span[aria-hidden="true"] { display: none; }
+.library-platform-rail > a > span { display: inline-flex; align-items: baseline; gap: 6px; }
+.library-platform-rail > a b { font-size: 13px; font-weight: 600; }
+.library-platform-rail > a small { font-size: 12px; }
+/* On a wide screen the filters are one slim row, as in RomM: the label text stays for screen readers,
+   and each control already says what it holds ("All platforms", "Any status"). */
+@media (min-width: 1100px) {
+  .collection-toolbar,
+  .page-library .collection-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .collection-toolbar .field { display: block; min-width: 0; margin: 0; }
+  .collection-toolbar .field > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .collection-toolbar .search-field { flex: 1 1 260px; }
+  .collection-toolbar .field:not(.search-field) { flex: 0 1 168px; }
+  .collection-toolbar .field :is(input, select) { width: 100%; }
+  .collection-toolbar .library-actions { margin-left: auto; }
+}
+
+/* Page tabs share the game page's underlined row (Library, Activity, Attention, Wishlist). */
+nav.tabs,
+.page-library .page > .tabs,
+:root[data-theme="light"] nav.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: auto;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+nav.tabs a,
+nav.tabs button {
+  margin-bottom: -1px;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+nav.tabs :is(a, button):hover { color: var(--text); background: none; }
+nav.tabs :is(a, button):is(.active, [aria-current="page"], [aria-selected="true"]) {
+  border-bottom-color: var(--accent);
+  background: none;
+  color: var(--text);
+}
+nav.tabs :is(a, button) :is(span, b) { color: inherit; }
+
+/* A game without artwork: a flat tile and its initials. The title is printed under the cover already. */
+.cover.generated-artwork,
+.cover-placeholder {
+  background: var(--surface-2);
+  background-image: none;
+}
+.cover.generated-artwork:before,
+.cover.generated-artwork:after,
+.cover-placeholder:before,
+.cover-placeholder:after { content: none; }
+.cover-placeholder > span { display: none; }
+.cover-placeholder > i {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: none;
+}
+
+.cover-placeholder > i,
+.cover-placeholder > i b { color: var(--muted); }
+/* Small covers in lists (Home, search) without artwork: the same flat tile. */
+.artwork-preview:not(.has-artwork) {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  background-image: none;
+  color: var(--muted);
+  box-shadow: none;
+}
+.artwork-preview:not(.attempted) { animation: none; }
+
+/* ---------- Game details ---------- */
+/* The sticky tab bar takes the drawer's own surface, so it does not read as a separate band. */
+.detail-tab-bar { background: var(--surface); border: 0; box-shadow: none; backdrop-filter: none; }
+/* Tabs are an underlined row, as on a game page, not buttons in a box. */
+.detail-tabs,
+.tabs.detail-tabs {
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+.tabs.detail-tabs :is(a, button) {
+  margin-bottom: -1px;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+}
+.tabs.detail-tabs :is(a, button):is(.active, [aria-selected="true"]) {
+  border-bottom-color: var(--accent);
+  background: none;
+  color: var(--text);
+}
+/* The details read like a game page (RomM-like): wider, the game's own cover blurred behind the top,
+   a large cover beside a large title, and the play action right under the title. The backdrop is the
+   game's artwork, not decoration, so it is the one place colour comes from the content itself. */
+.overlay > .drawer { width: min(920px, 100vw); max-width: 100vw; }
+/* Only the game page drops its header bar: the close button floats over the hero, and the title
+   stays in the header for assistive technology. Other drawers keep their visible title. */
+.overlay > .drawer:has(.detail-lead) > header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  padding: 14px 16px;
+  border: 0;
+  background: none;
+}
+.overlay > .drawer:has(.detail-lead) > header h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.detail-lead,
+:root[data-theme="light"] .detail-lead {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: start;
+  gap: 28px;
+  min-height: 0;
+  margin: -22px -22px 22px;
+  padding: 44px 32px 28px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.detail-lead .cover,
+.detail-lead .cover.has-artwork {
+  position: static;
+  width: 200px;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.detail-lead .cover img {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  object-fit: contain;
+  object-position: center top;
+  border-radius: var(--radius-control);
+}
+.detail-lead .cover .cover-art-backdrop {
+  display: block;
+  position: absolute;
+  inset: -40px;
+  z-index: -1;
+  background-size: cover;
+  background-position: center;
+  filter: blur(42px) saturate(1.15);
+  opacity: .32;
+}
+:root[data-theme="light"] .detail-lead .cover .cover-art-backdrop { opacity: .22; }
+.detail-lead .cover.generated-artwork,
+.detail-lead .cover.cover-loading { aspect-ratio: 3 / 4; border-radius: var(--radius-control); background: var(--surface-2); }
+.detail-lead > div { position: relative; z-index: 1; display: grid; align-content: start; gap: 12px; min-width: 0; }
+.detail-lead > div > .status-pill.good:first-child { display: none; }
+.detail-lead h3 { margin: 0; font: 700 clamp(24px, 2.6vw, 32px)/1.1 var(--font-display); letter-spacing: -.01em; }
+.detail-lead > div > p { margin: 0; }
+/* Play is a row under the title, not a card inside the card. */
+.play-panel,
+.play-panel.ready,
+.play-panel.unavailable {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  margin: 4px 0 0;
+  padding: 12px 0;
+  border: 0;
+  border-block: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.play-panel-kicker i { display: none; }
+.play-panel .play-button { min-height: 40px; padding: 0 20px; font-size: 14px; }
+@media (max-width: 720px) {
+  .detail-lead,
+  :root[data-theme="light"] .detail-lead { grid-template-columns: 1fr; padding: 20px; gap: 18px; }
+  .detail-lead .cover,
+  .detail-lead .cover.has-artwork { width: 150px; }
+  .play-panel { grid-template-columns: 1fr; }
+}
+.detail-lead {
+  background: var(--surface);
+  background-image: none;
+}
+
+/* These blocks were drawn always-dark with fixed light ink. Now that they follow the theme, their
+   text takes the theme's tokens, or light mode shows white on white. */
+.home-status h1,
+.home-status h2,
+.detail-lead h3,
+.play-panel strong { color: var(--text); text-shadow: none; }
+.home-status p,
+.detail-lead p,
+.play-panel small,
+.play-panel-kicker,
+.artwork-source,
+.detail-section p { color: var(--muted); text-shadow: none; }
+.home-status-summary span,
+.page-home .home-status-summary span {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.home-status-summary span b { color: var(--text); }
+.cover.generated-artwork :is(i, b, strong, small) { color: var(--muted); text-shadow: none; }
+.status-pill {
+  border: 1px solid color-mix(in srgb, var(--tone, var(--muted)) 35%, transparent);
+  background: color-mix(in srgb, var(--tone, var(--muted)) 12%, transparent);
+  color: var(--tone, var(--muted));
+}
+.archive-proof-strip {
+  gap: 4px 20px;
+  border: 0;
+  background: none;
+}
+.archive-proof-strip > * { padding: 0; background: none; }
+.archive-proof-strip small { color: var(--muted); }
+.archive-proof-strip :is(b, strong) { color: var(--text); }
+.archive-proof-strip > span:last-child b { color: var(--good); }
+.archive-proof-strip > span.blocked b { color: var(--warn); }
+.drawer > header,
+.overlay > .drawer > header {
+  background: var(--surface);
+  background-image: none;
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+}
+.drawer > header :is(h1, h2, h3) { color: var(--text); text-shadow: none; }
+.drawer > header .icon-button {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: none;
+}
+.drawer > header .icon-button:hover { background: var(--surface-2); }
+.cover,
+.detail-lead .cover { box-shadow: none; }
+[class*="wishlist-qui"] > span[aria-hidden="true"], [class*="wishlist-qui"] > span:first-child { color: var(--danger); }
+.tabs :is(a, button) { color: var(--muted); }
+.tabs :is(a, button):is(.active, [aria-selected="true"], [aria-current="page"]) { color: var(--text); }
+
+/* The primary action is the accent with the page colour as ink, in every block and theme. */
+.primary:not(:disabled):not([aria-disabled="true"]),
+.home-status .primary:not(:disabled) {
+  background: var(--accent);
+  background-image: none;
+  border-color: var(--accent);
+  color: var(--bg);
+  box-shadow: none;
+  text-shadow: none;
+}
+.attention-workbench-summary :is(b, strong) { color: var(--text); }
+.attention-workbench-summary :is(small, p) { color: var(--muted); }
+.home-wishlist-empty > span[aria-hidden="true"] { color: var(--muted); }
+.library-playable-count { color: var(--muted); }
+
+/* Progress is one colour: how far, not a rainbow. */
+.progress > i { background: var(--accent); background-image: none; box-shadow: none; }
+.progress > i:after { content: none; }
+
+/* ---------- Phone navigation ---------- */
+.mobile-nav {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--nav);
+  background-image: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.mobile-nav a { border-radius: var(--radius-control); box-shadow: none; transform: none; }
+.mobile-nav a.active { background: var(--tint-strong); color: var(--text); transform: none; }
+/* Search is one of five equals, not a raised amber button that breaks the bar's edge. */
+.mobile-nav .mobile-search-action,
+.mobile-nav button {
+  margin: 0;
+  height: auto;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  background-image: none;
+  color: inherit;
+  box-shadow: none;
+  transform: none;
+}
+.mobile-nav .mobile-search-action svg { color: var(--accent); }
+.mobile-nav a:before,
+.mobile-nav a.active:before { content: none; }
+
+/* Game details: facts read at 13 px, and the description is prose, set to be read rather than scanned. */
+.detail-row small { font-size: 13px; line-height: 1.45; }
+.detail-row.detail-description { align-items: flex-start; }
+.detail-row.detail-description small {
+  max-width: 70ch;
+  margin-top: 6px;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.6;
+  white-space: pre-line;
+}
+
+/* Library organisation (ADR 0101): one calm row per console, opened to read "from → to". */
+.organiser-console { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); margin-bottom: 8px; }
+.organiser-console > summary { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 12px 14px; cursor: pointer; }
+.organiser-console > summary small { color: var(--muted); }
+.organiser-console[open] > summary { border-bottom: 1px solid var(--line); }
+.organiser-console h4 { margin: 14px 14px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.organiser-list { list-style: none; margin: 0; padding: 0 14px 10px; }
+.organiser-list li { display: grid; gap: 2px; padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.organiser-list li:first-child { border-top: 0; }
+.organiser-list code { font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
+.organiser-list small { color: var(--muted); font-size: 12px; }
+.organiser-list .organiser-arrow { color: var(--muted); }
+.organiser-more { margin: 0 14px 12px; }

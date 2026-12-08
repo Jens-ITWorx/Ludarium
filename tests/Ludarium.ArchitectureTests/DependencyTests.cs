@@ -34,6 +34,162 @@ public sealed class DependencyTests
     }
 
     [Fact]
+    public void ContainerSupervisorStopsTheApiBeforeAFastPostgresShutdown()
+    {
+        var root = FindRepositoryRoot();
+        var entrypoint = File.ReadAllText(Path.Combine(root, "deploy", "ludarium-entrypoint.sh")).ReplaceLineEndings("\n");
+        var compose = File.ReadAllText(Path.Combine(root, "deploy", "compose.yml"));
+        var program = File.ReadAllText(Path.Combine(root, "src", "Ludarium.Api", "Program.cs"));
+
+        var terminate = Function(entrypoint, "terminate_children");
+        Assert.True(terminate.IndexOf("stop_app", StringComparison.Ordinal) < terminate.IndexOf("stop_postgres", StringComparison.Ordinal),
+            "The API must stop before PostgreSQL so its connections close first.");
+        Assert.Contains("readonly api_stop_seconds=25", entrypoint, StringComparison.Ordinal);
+        Assert.Contains("readonly postgres_stop_seconds=30", entrypoint, StringComparison.Ordinal);
+        // SIGINT is PostgreSQL's fast shutdown. SIGTERM (smart) waits for pooled connections and was
+        // followed by a SIGKILL that left the cluster "not properly shut down".
+        var postgresStop = Function(entrypoint, "stop_postgres");
+        Assert.Contains("kill -INT \"$postgres_pid\"", postgresStop, StringComparison.Ordinal);
+        Assert.DoesNotContain("kill -TERM \"$postgres_pid\"", entrypoint, StringComparison.Ordinal);
+        Assert.True(postgresStop.IndexOf("kill -INT", StringComparison.Ordinal) < postgresStop.IndexOf("kill -KILL", StringComparison.Ordinal));
+        // A stop request during startup must not fall through into starting the API.
+        Assert.Contains("exit 0", Function(entrypoint, "shutdown"), StringComparison.Ordinal);
+
+        // The orchestrator must wait longer than API stop + fast stop + immediate stop.
+        Assert.Contains("stop_grace_period: 90s", compose, StringComparison.Ordinal);
+        foreach (var template in new[] { Path.Combine(root, "deploy", "unraid", "my-Ludarium.xml"), Path.Combine(root, "deploy", "ludarium-unraid.xml") })
+            Assert.Contains("--stop-timeout=90", File.ReadAllText(template), StringComparison.Ordinal);
+        Assert.Contains("ShutdownTimeout = TimeSpan.FromSeconds(20)", program, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ContainerSupervisorValidatesConfigurationBeforeStartingPostgres()
+    {
+        var entrypoint = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "deploy", "ludarium-entrypoint.sh"));
+
+        var validation = entrypoint.IndexOf("/app/Ludarium.Api.dll --validate-config", StringComparison.Ordinal);
+        var postgresStart = entrypoint.IndexOf("/usr/local/bin/docker-entrypoint.sh postgres", StringComparison.Ordinal);
+        Assert.True(validation >= 0 && postgresStart > validation, "Configuration must be validated before PostgreSQL starts.");
+        Assert.Contains("exit 78", entrypoint[validation..postgresStart], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmbeddedPostgresIsReachableOnlyFromInsideTheContainer()
+    {
+        var entrypoint = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "deploy", "ludarium-entrypoint.sh")).ReplaceLineEndings("\n");
+
+        Assert.Contains("-c listen_addresses=127.0.0.1", entrypoint, StringComparison.Ordinal);
+        Assert.Contains("docker-entrypoint.sh postgres \"${postgres_settings[@]}\"", entrypoint, StringComparison.Ordinal);
+        var hba = Function(entrypoint, "enforce_local_only_hba");
+        var rules = hba.Split('\n').Where(line => line.TrimStart().StartsWith("printf '", StringComparison.Ordinal) &&
+            (line.Contains("'local ", StringComparison.Ordinal) || line.Contains("'host ", StringComparison.Ordinal))).ToArray();
+        Assert.NotEmpty(rules);
+        // Every host rule names a loopback address; the inherited `host all all all` rule is gone.
+        Assert.All(rules.Where(rule => rule.Contains("'host ", StringComparison.Ordinal)), rule =>
+            Assert.True(rule.Contains("127.0.0.1/32", StringComparison.Ordinal) || rule.Contains("::1/128", StringComparison.Ordinal), rule));
+        Assert.DoesNotContain("0.0.0.0/0", hba, StringComparison.Ordinal);
+        Assert.DoesNotContain("samenet", hba, StringComparison.Ordinal);
+        Assert.Contains("mv -f \"$candidate\" \"$hba\"", hba, StringComparison.Ordinal);
+        // Enforced before the server starts and again after a first-start initdb, followed by a reload.
+        var postgresStart = entrypoint.IndexOf("/usr/local/bin/docker-entrypoint.sh postgres", StringComparison.Ordinal);
+        Assert.True(entrypoint.IndexOf("enforce_local_only_hba >/dev/null", StringComparison.Ordinal) < postgresStart);
+        var afterStart = entrypoint[postgresStart..];
+        Assert.Contains("\"$(enforce_local_only_hba)\" == \"changed\"", afterStart, StringComparison.Ordinal);
+        Assert.Contains("kill -HUP \"$postgres_pid\"", afterStart, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmbeddedPostgresIsSizedForASharedHostAboveTheApiPool()
+    {
+        var root = FindRepositoryRoot();
+        var entrypoint = File.ReadAllText(Path.Combine(root, "deploy", "ludarium-entrypoint.sh"));
+        var injection = File.ReadAllText(Path.Combine(root, "src", "Ludarium.Infrastructure", "DependencyInjection.cs"));
+
+        foreach (var setting in new[] { "shared_buffers=256MB", "work_mem=8MB", "log_min_duration_statement=1000", "log_autovacuum_min_duration=1000" })
+            Assert.Contains($"-c {setting}", entrypoint, StringComparison.Ordinal);
+        var maxConnections = int.Parse(System.Text.RegularExpressions.Regex.Match(entrypoint, @"-c max_connections=(\d+)").Groups[1].Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+        var maxPool = int.Parse(System.Text.RegularExpressions.Regex.Match(injection, @"MaxPoolSize = (\d+)").Groups[1].Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+        // Headroom for operator sessions, pg_dump during promotion backups and superuser reserved slots.
+        Assert.True(maxPool + 10 <= maxConnections, $"Npgsql MaxPoolSize {maxPool} must stay well below max_connections {maxConnections}.");
+        // Each idle connection is a PostgreSQL process with its own memory. Fifty were kept open at
+        // rest on production; the pool now returns idle ones after a minute instead of five.
+        Assert.True(maxPool <= 32, $"Npgsql MaxPoolSize {maxPool} keeps more PostgreSQL processes than the workload needs.");
+        Assert.Matches(@"ConnectionIdleLifetime = (?:[1-5]\d|60),", injection);
+    }
+
+    [Fact]
+    public void ComposeGovernsLudariumResourcesOnASharedHost()
+    {
+        var compose = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "deploy", "compose.yml")).ReplaceLineEndings("\n");
+
+        foreach (var expected in new[]
+                 {
+                     "    mem_limit: 3g\n", "    cpus: 2\n", "    pids_limit: 512\n", "    shm_size: 256m\n",
+                     "      driver: json-file\n", "        max-size: 10m\n", "        max-file: \"5\"\n",
+                 })
+            Assert.Contains(expected, compose, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ImageReleaseIdentityIsDeclaredAfterEveryCacheableLayer()
+    {
+        var root = FindRepositoryRoot();
+        foreach (var name in new[] { "Dockerfile", "Dockerfile.unraid" })
+        {
+            var dockerfile = File.ReadAllText(Path.Combine(root, name)).ReplaceLineEndings("\n");
+            var finalStage = dockerfile[LastStageStart(dockerfile)..];
+            var revisionArg = finalStage.IndexOf("ARG LUDARIUM_SOURCE_REVISION", StringComparison.Ordinal);
+            Assert.True(revisionArg >= 0, $"{name} must declare the source revision in its final stage.");
+            // Nothing that builds a layer may follow the per-commit identity, or every commit (even a
+            // documentation change) would rebuild the patched apt layer and publish a new image.
+            var trailer = finalStage[revisionArg..];
+            foreach (var instruction in new[] { "\nRUN ", "\nCOPY ", "\nADD " })
+                Assert.DoesNotContain(instruction, trailer, StringComparison.Ordinal);
+            Assert.Contains("LABEL org.opencontainers.image.revision=\"${LUDARIUM_SOURCE_REVISION}\"", trailer, StringComparison.Ordinal);
+            Assert.Contains("LABEL org.opencontainers.image.version=\"${LUDARIUM_RELEASE_VERSION}\"", trailer, StringComparison.Ordinal);
+            Assert.Contains("--timeout=10s", finalStage, StringComparison.Ordinal);
+            Assert.Contains("--start-interval=5s", finalStage, StringComparison.Ordinal);
+        }
+        var unraid = File.ReadAllText(Path.Combine(root, "Dockerfile.unraid"));
+        Assert.Contains("apt-get upgrade -y", unraid, StringComparison.Ordinal);
+        Assert.Contains("--start-period=300s", unraid, StringComparison.Ordinal);
+    }
+
+    private static string Function(string script, string name)
+    {
+        var start = script.IndexOf($"\n{name}() {{\n", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"The shell function {name} must be present.");
+        var end = script.IndexOf("\n}\n", start, StringComparison.Ordinal);
+        return script[start..end];
+    }
+
+    [Fact]
+    public void ProductionImagesDoNotWatchConfigurationFiles()
+    {
+        // The shared Unraid host exhausts its per-user inotify instances (limit 128). A host that
+        // watches appsettings files then fails in WebApplication.CreateBuilder before it can start,
+        // and the controller's rollback image would fail the same way. Configuration never changes
+        // at runtime, so file watching is disabled for every .NET process in the images.
+        var root = FindRepositoryRoot();
+        foreach (var name in new[] { "Dockerfile", "Dockerfile.unraid" })
+            Assert.Contains("DOTNET_hostBuilder__reloadConfigOnChange=false", File.ReadAllText(Path.Combine(root, name)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProductionImagesConfineLibrariesAndRefuseRootIdentities()
+    {
+        var root = FindRepositoryRoot();
+        foreach (var name in new[] { "Dockerfile", "Dockerfile.unraid" })
+            Assert.Contains("LUDARIUM_LIBRARY_ROOT=/library", File.ReadAllText(Path.Combine(root, name)), StringComparison.Ordinal);
+        var entrypoint = File.ReadAllText(Path.Combine(root, "deploy", "ludarium-entrypoint.sh"));
+        Assert.Contains("must be a numeric, non-root id", entrypoint, StringComparison.Ordinal);
+        // The identity check precedes the configuration validation and PostgreSQL start.
+        Assert.True(entrypoint.IndexOf("non-root id", StringComparison.Ordinal) < entrypoint.IndexOf("--validate-config", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void UnraidImageUsesPatchedUnifiedNobleRuntimeBaseline()
     {
         var root = FindRepositoryRoot();
@@ -42,13 +198,13 @@ public sealed class DependencyTests
         var collationRepair = File.ReadAllText(Path.Combine(root, "deploy", "repair-postgres-collation.sh"));
 
         Assert.Contains("FROM postgres:16.15-bookworm@sha256:60f4761b9035e0b8d5218f701a8c3382f641bf12b1604822574cf5be3baeb537 AS postgres-entrypoint", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("FROM mcr.microsoft.com/dotnet/aspnet:10.0.11-noble@sha256:a4556ed033fa96f984bb7a8d348851cb2d36b1281dd2420070045f664fbb5f94 AS final", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/aspnet:10.0.15-noble@sha256:bfd912c83295ce66d4b706ebb8541b9f14259b0e76fbb88b2751f58ce2399d2e AS final", dockerfile, StringComparison.Ordinal);
         Assert.Contains("ARG DEBIAN_FRONTEND=noninteractive", dockerfile, StringComparison.Ordinal);
         Assert.Contains("LANG=C.UTF-8", dockerfile, StringComparison.Ordinal);
         Assert.Contains("LC_ALL=C.UTF-8", dockerfile, StringComparison.Ordinal);
         Assert.Contains("POSTGRES_PACKAGE_VERSION=16.15-0ubuntu0.24.04.1", dockerfile, StringComparison.Ordinal);
         Assert.Contains("GOSU_PACKAGE_VERSION=1.17-1ubuntu0.24.04.3", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("LOCALES_PACKAGE_VERSION=2.39-0ubuntu8.8", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("LOCALES_PACKAGE_VERSION=2.39-0ubuntu8.9", dockerfile, StringComparison.Ordinal);
         Assert.Contains("locale-gen en_US.UTF-8", dockerfile, StringComparison.Ordinal);
         Assert.Contains("locale -a | grep -Fx 'en_US.utf8'", dockerfile, StringComparison.Ordinal);
         Assert.Contains("COPY --from=postgres-entrypoint /usr/local/bin/docker-entrypoint.sh", dockerfile, StringComparison.Ordinal);
@@ -76,12 +232,25 @@ public sealed class DependencyTests
         var root = FindRepositoryRoot();
         var dockerfile = PlayJsStage(File.ReadAllText(Path.Combine(root, "Dockerfile")));
         var unraidDockerfile = PlayJsStage(File.ReadAllText(Path.Combine(root, "Dockerfile.unraid")));
+        var managedGate = File.ReadAllText(Path.Combine(root, "deploy", "run-managed-validation.sh"));
+        var qualificationGate = File.ReadAllText(Path.Combine(root, "deploy", "run-playjs-qualification.sh"));
 
+        // Runtime bytes and licence come from the one pinned source checkout; the toolchain is covered by
+        // PlayJsSupplyChainTests. Provenance records the built hashes instead of a mutable CDN pin.
         Assert.Equal(dockerfile, unraidDockerfile);
-        Assert.Contains("PLAYJS_UPSTREAM_COMMIT=04bde0df87ee7c0e2f0151b51bb2cc22c88541da", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("PLAYJS_WASM_SHA256=de3ae0efdd7938d1b5ac754a096ec180094d64702ae84b962c4bb9f79abb1da7", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("raw.githubusercontent.com/jpd002/Play-/${PLAYJS_UPSTREAM_COMMIT}/License.txt", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("runtime_source=https://github.com/jpd002/Play-", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("cp License.txt /playjs/LICENSE.txt", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("Play.js.sha256=$(sha256sum /playjs/Play.js", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("Play.wasm.sha256=$(sha256sum /playjs/Play.wasm", dockerfile, StringComparison.Ordinal);
         Assert.Contains("/playjs/PROVENANCE.txt", dockerfile, StringComparison.Ordinal);
+        Assert.DoesNotContain("playjs.purei.org", dockerfile, StringComparison.Ordinal);
+        Assert.DoesNotContain("raw.githubusercontent.com/jpd002", dockerfile, StringComparison.Ordinal);
+
+        Assert.Contains("sh deploy/run-playjs-qualification.sh", managedGate, StringComparison.Ordinal);
+        Assert.Contains("6aea567889af50ead03e76249b5b669cac564735b3381f357416f28c38f69669", qualificationGate, StringComparison.Ordinal);
+        Assert.Contains("live-browserplay-ps2.mjs", qualificationGate, StringComparison.Ordinal);
+        Assert.Contains(":/library/ps2-fixture:ro", qualificationGate, StringComparison.Ordinal);
+        Assert.Contains("BROWSERPLAY_BYTES=$expected_ps2_bytes", qualificationGate, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -211,11 +380,35 @@ public sealed class DependencyTests
 
         Assert.Contains("lscr.io/linuxserver/eden@sha256:f18ec24d55266daab9a440aba5fe3e9587494cf7a9aad63f93806efe4081be83",
             File.ReadAllText(Path.Combine(root, "Dockerfile.eden-controller")), StringComparison.Ordinal);
-        Assert.Contains("ludarium/eden-controller:0.4.9-rc.1", compose, StringComparison.Ordinal);
+        // The deploy controller builds only the Ludarium image; a sidecar image is built through AppOps
+        // and production keeps running the one that exists. Compose names that image, not the newest
+        // the Dockerfile can build, or every deploy fails on a missing image (as on 2026-11-15).
+        Assert.Contains("ludarium/eden-controller:0.4.10-rc.1", compose, StringComparison.Ordinal);
+        Assert.Contains("ludarium/eden-controller:0.4.10-rc.1", File.ReadAllText(Path.Combine(root, "deploy", "run-eden-security-gate.sh")), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void SwitchSidecarRemovesUnusedPrivilegedToolingAndRequiresHealth()
+    public void SwitchSidecarRunsEdenOnlyWhileATitleIsPlayed()
+    {
+        var root = FindRepositoryRoot();
+        var dockerfile = File.ReadAllText(Path.Combine(root, "Dockerfile.eden-controller"));
+        var init = File.ReadAllText(Path.Combine(root, "deploy", "eden-idle-desktop"));
+        var audit = File.ReadAllText(Path.Combine(root, "deploy", "audit-eden-runtime.sh"));
+
+        // The base image starts Eden's own front end with the desktop and restarts it when it exits.
+        // That idle front end cost about 4 % of a core around the clock; the controller starts Eden
+        // with the exact title instead, and stops it when the session ends.
+        Assert.Contains("ENV RESTART_APP=false", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("COPY --chmod=755 deploy/eden-idle-desktop /custom-cont-init.d/", dockerfile, StringComparison.Ordinal);
+        Assert.Contains(".config/labwc/autostart", init, StringComparison.Ordinal);
+        Assert.Contains("qt-config.ini", init, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?m)^\s*eden\b", init.Split("<<'AUTOSTART'")[1].Split("AUTOSTART\n")[0]);
+        Assert.Contains("Eden runs between sessions", audit, StringComparison.Ordinal);
+        Assert.DoesNotContain("for process in eden Xwayland", audit, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SwitchSidecarRemovesUnusedPrivilegedToolingAndDeclaresHealth()
     {
         var root = FindRepositoryRoot();
         var dockerfile = File.ReadAllText(Path.Combine(root, "Dockerfile.eden-controller"));
@@ -231,7 +424,10 @@ public sealed class DependencyTests
         Assert.Contains("apt-get purge -y --auto-remove", dockerfile, StringComparison.Ordinal);
         Assert.Contains("contents.d/svc-cron", dockerfile, StringComparison.Ordinal);
         Assert.Contains("contents.d/svc-docker", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("condition: service_healthy", compose, StringComparison.Ordinal);
+        // The sidecar keeps its own health check, but Ludarium only waits for it to start: Switch play
+        // is optional and fails closed at runtime, so a slow sidecar must not keep the library offline.
+        Assert.Contains("condition: service_started", compose, StringComparison.Ordinal);
+        Assert.DoesNotContain("condition: service_healthy", compose, StringComparison.Ordinal);
         Assert.Contains("http://127.0.0.1:8765/health", compose, StringComparison.Ordinal);
         Assert.Contains("no-new-privileges:true", compose, StringComparison.Ordinal);
         Assert.DoesNotContain("/var/run/docker.sock", compose, StringComparison.Ordinal);
@@ -243,7 +439,7 @@ public sealed class DependencyTests
         Assert.Contains("a runtime .netrc file is present", audit, StringComparison.Ordinal);
         Assert.Contains("a RIST media URL is present", audit, StringComparison.Ordinal);
         Assert.Contains("deploy/audit-eden-runtime.sh", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("eden-controller-0.4.9.openvex.json", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("eden-controller-0.4.10.openvex.json", dockerfile, StringComparison.Ordinal);
 
         var securityGate = File.ReadAllText(Path.Combine(root, "deploy", "run-eden-security-gate.sh"));
         Assert.Contains("grype-0.116.1", securityGate, StringComparison.Ordinal);
@@ -259,20 +455,106 @@ public sealed class DependencyTests
     }
 
     [Fact]
+    public void Switch2SidecarMirrorsEdenWithPinnedEglantineAndNvidiaUserSpace()
+    {
+        var root = FindRepositoryRoot();
+        var dockerfile = File.ReadAllText(Path.Combine(root, "Dockerfile.eglantine-controller"));
+        var controller = File.ReadAllText(Path.Combine(root, "deploy", "eglantine-controller.py"));
+        var init = File.ReadAllText(Path.Combine(root, "deploy", "eglantine-idle-desktop")).Replace("\r\n", "\n");
+        var audit = File.ReadAllText(Path.Combine(root, "deploy", "audit-eglantine-runtime.sh"));
+        var gate = File.ReadAllText(Path.Combine(root, "deploy", "run-eglantine-security-gate.sh"));
+        var compose = (File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml")) +
+            File.ReadAllText(Path.Combine(root, "deploy", "compose.sidecars.yml"))).Replace("\r\n", "\n");
+
+        // The controller is the shared sidecar surface plus a driver guard, never its own copy (ADR 0099).
+        Assert.Contains("import ludarium_sidecar as sidecar", controller, StringComparison.Ordinal);
+        Assert.Contains("class EglantineRuntime(sidecar.EmulatorRuntime)", controller, StringComparison.Ordinal);
+        Assert.DoesNotContain("def desktop_display", controller, StringComparison.Ordinal);
+        Assert.DoesNotContain("subprocess.Popen", controller, StringComparison.Ordinal);
+        Assert.Contains("[\"/usr/bin/eglantine\", \"-f\", \"-g\", str(target)]", controller, StringComparison.Ordinal);
+        Assert.Contains("/proc/driver/nvidia/version", controller, StringComparison.Ordinal);
+        Assert.Contains("/usr/share/ludarium/nvidia-driver-version", controller, StringComparison.Ordinal);
+        Assert.Contains("rebuild the Switch 2 image", controller, StringComparison.Ordinal);
+
+        // Same pinned desktop base and hardening as Eden. The base digest is matched by shape so an Eden
+        // base update (which moves only Eden's files) does not break this test. Eglantine and the NVIDIA
+        // user space are fetched in a separate stage and verified by SHA-256 before they reach the image.
+        Assert.Matches(@"(?m)^FROM lscr\.io/linuxserver/eden@sha256:[0-9a-f]{64}$", dockerfile);
+        Assert.Contains("FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40 AS fetch", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("ARG EGLANTINE_VERSION=v0.1.0-rc4", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("ARG EGLANTINE_SHA256=8ca3db4ab34c0c6e1932928a77d06fbffa10c0e97a765ae1aaebc3273535095f", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("ARG NVIDIA_DRIVER_VERSION=575.64.05", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("ARG NVIDIA_DRIVER_SHA256=85f2b50f912261c1917a0b2cf7e1f9743affd008fdc0f209f4d5563f774d502d", dockerfile, StringComparison.Ordinal);
+        Assert.Equal(2, dockerfile.Split("| sha256sum -c -").Length - 1);
+        Assert.Contains("--no-kernel-modules", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("> /usr/share/ludarium/nvidia-driver-version", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("rm -f \"/usr/local/bin/$tool\"", dockerfile, StringComparison.Ordinal);
+        foreach (var package in new[] { "containerd.io", "docker-ce", "gcc", "git", "openssh-client", "cron", "curl", "perl" })
+            Assert.Contains(package, dockerfile, StringComparison.Ordinal);
+        Assert.Contains("apt-get purge -y --auto-remove", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("deploy/ludarium_sidecar.py /opt/ludarium/ludarium_sidecar.py", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("ENV RESTART_APP=false", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("COPY --chmod=755 deploy/eglantine-idle-desktop /custom-cont-init.d/", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("deploy/audit-eglantine-runtime.sh", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("eglantine-controller-0.1.0.openvex.json", dockerfile, StringComparison.Ordinal);
+
+        // Nothing idles between sessions, and an unconfigured desktop refuses to start without a password.
+        Assert.Contains(".config/labwc/autostart", init, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?m)^\s*(eden|eglantine)\b", init.Split("<<'AUTOSTART'")[1].Split("AUTOSTART\n")[0]);
+        Assert.Contains("[ -z \"${PASSWORD:-}\" ]", init, StringComparison.Ordinal);
+        Assert.Contains("Eglantine runs between sessions", audit, StringComparison.Ordinal);
+        Assert.Contains("/games is not mounted read-only", audit, StringComparison.Ordinal);
+        Assert.Contains("rebuild the Switch 2 image", audit, StringComparison.Ordinal);
+        Assert.Contains("ludarium/eglantine-controller:0.1.0-rc.1", gate, StringComparison.Ordinal);
+        Assert.Contains("--fail-on critical", gate, StringComparison.Ordinal);
+        Assert.Contains("audit-eglantine-runtime.sh", gate, StringComparison.Ordinal);
+
+        // Compose: optional (profile, no required variables), read-only library, NVIDIA runtime, the image
+        // that is built by hand, and Ludarium does not wait for it.
+        var service = compose.Split("\n  eden2:\n")[1].Split("\n  emulator-updater:")[0];
+        Assert.Contains("profiles: [\"switch2\"]", service, StringComparison.Ordinal);
+        Assert.Contains("container_name: ${SWITCH2_CONTAINER_NAME:-Ludarium-Switch2}", service, StringComparison.Ordinal);
+        Assert.Contains("ludarium/eglantine-controller:0.1.0-rc.1", service, StringComparison.Ordinal);
+        Assert.Contains("runtime: nvidia", service, StringComparison.Ordinal);
+        Assert.Contains("NVIDIA_DRIVER_CAPABILITIES: all", service, StringComparison.Ordinal);
+        Assert.Contains(":/games:ro", service, StringComparison.Ordinal);
+        Assert.Contains("SUBFOLDER: /switch2-player/", service, StringComparison.Ordinal);
+        Assert.Contains("SELKIES_COMMAND_ENABLED: \"false|locked\"", service, StringComparison.Ordinal);
+        Assert.Contains("no-new-privileges:true", service, StringComparison.Ordinal);
+        Assert.Contains("http://127.0.0.1:8765/health", service, StringComparison.Ordinal);
+        Assert.DoesNotContain("/var/run/docker.sock", service, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"\$\{SWITCH2_[A-Z0-9_]+:?\?", compose);
+        Assert.DoesNotContain("eden2:\n        condition", compose, StringComparison.Ordinal);
+        Assert.Contains("LUDARIUM_SWITCH2_PROXY_URL: https://eden2:3001/", compose, StringComparison.Ordinal);
+        Assert.Contains("LUDARIUM_SWITCH2_CONTROL_URL: http://eden2:8765/", compose, StringComparison.Ordinal);
+        Assert.Contains(":/app/switch2-keys:rw", compose, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DolphinSidecarIsPinnedExactTitleControlledAndReadOnly()
     {
         var root = FindRepositoryRoot();
         var dockerfile = File.ReadAllText(Path.Combine(root, "Dockerfile.dolphin-controller"));
-        var compose = File.ReadAllText(Path.Combine(root, "deploy", "compose.dolphin.yml"));
+        var compose = File.ReadAllText(Path.Combine(root, "deploy", "compose.sidecars.yml"));
         var controller = File.ReadAllText(Path.Combine(root, "deploy", "dolphin-controller.py"));
+        Assert.DoesNotContain("\n  dolphin:", File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml")), StringComparison.Ordinal);
+        // Dolphin rides in the production overlay under its own opt-in profile, on its own image tag,
+        // and Ludarium never waits for its health (a slow sidecar must not keep the library offline).
+        Assert.False(File.Exists(Path.Combine(root, "deploy", "compose.dolphin.yml")));
+        Assert.Contains("profiles: [\"dolphin\"]", compose, StringComparison.Ordinal);
+        Assert.Matches(@"ludarium/dolphin-controller:0\.1\.\d+-rc\.\d+", compose);
+        Assert.DoesNotContain("condition: service_healthy", compose, StringComparison.Ordinal);
 
         Assert.Contains("dolphin:2606-ls78@sha256:7b916f1c97d591b96525b67128c1bf82ce6ede0eff6816fe1c0a3d70f744506d", dockerfile, StringComparison.Ordinal);
         Assert.Contains(":/games/gamecube:ro", compose, StringComparison.Ordinal);
         Assert.Contains(":/games/wii:ro", compose, StringComparison.Ordinal);
         Assert.Contains("no-new-privileges:true", compose, StringComparison.Ordinal);
         Assert.DoesNotContain("/var/run/docker.sock", compose, StringComparison.Ordinal);
+        var dolphinService = compose[compose.IndexOf("\n  dolphin:", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("/dev/dri:/dev/dri", dolphinService, StringComparison.Ordinal);
+        Assert.Contains("mem_limit:", compose, StringComparison.Ordinal);
         Assert.Contains("SELKIES_COMMAND_ENABLED: \"false|locked\"", compose, StringComparison.Ordinal);
-        Assert.Contains("LUDARIUM_DOLPHIN_FIXTURE_SHA256", compose, StringComparison.Ordinal);
+        Assert.Contains("LUDARIUM_DOLPHIN_FIXTURE_SHA256", File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml")), StringComparison.Ordinal);
         Assert.Contains("extensions={\".iso\", \".gcm\", \".rvz\", \".gcz\", \".wbfs\", \".wia\"}", controller, StringComparison.Ordinal);
         Assert.Contains("platforms={\"gamecube\", \"wii\"}", controller, StringComparison.Ordinal);
         Assert.Contains("/usr/bin/dolphin-emu", controller, StringComparison.Ordinal);
@@ -281,25 +563,80 @@ public sealed class DependencyTests
     }
 
     [Fact]
+    public void TheEmulatorUpdaterIsTheOnlyPartWithATokenAndReadsTheDeployedPins()
+    {
+        var root = FindRepositoryRoot();
+        var compose = File.ReadAllText(Path.Combine(root, "deploy", "compose.sidecars.yml"));
+        var switchCompose = File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml"));
+        var dockerfile = File.ReadAllText(Path.Combine(root, "Dockerfile.emulator-updater"));
+        var updater = File.ReadAllText(Path.Combine(root, "deploy", "emulator_updater.py"));
+
+        // ADR 0098: a pinned base, a non-root user, read-only source, and the token only in its own environment.
+        Assert.Matches(@"(?m)^FROM alpine:[0-9.]+@sha256:[0-9a-f]{64}\r?$", dockerfile);
+        Assert.Contains("USER 1654:1654", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("container_name: ${UPDATER_CONTAINER_NAME:-Ludarium-Updater}", compose, StringComparison.Ordinal);
+        Assert.Matches(@"ludarium/emulator-updater:[0-9]+\.[0-9]+\.[0-9]+", compose);
+        Assert.Contains("- ..:/source:ro", compose, StringComparison.Ordinal);
+        Assert.Contains("read_only: true", compose, StringComparison.Ordinal); Assert.Contains("profiles: [\"updater\"]", compose, StringComparison.Ordinal);
+        Assert.Contains("LUDARIUM_EMULATOR_UPDATES_ROOT: /app/data/emulator-updates", switchCompose, StringComparison.Ordinal);
+        var ludarium = switchCompose[..switchCompose.IndexOf("  eden:", StringComparison.Ordinal)];
+        Assert.DoesNotContain("GITEA_TOKEN", ludarium, StringComparison.Ordinal);
+        // It merges nothing and never prints the token it holds.
+        Assert.DoesNotContain("/merge", updater, StringComparison.Ordinal);
+        Assert.Contains("redact(", updater, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SidecarsRunAsTheirOwnProjectOnTheSharedNetwork()
+    {
+        var root = FindRepositoryRoot();
+        var sidecars = File.ReadAllText(Path.Combine(root, "deploy", "compose.sidecars.yml")).Replace("\r\n", "\n");
+        var switchCompose = File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml")).Replace("\r\n", "\n");
+        var script = File.ReadAllText(Path.Combine(root, "deploy", "sidecars-up.sh"));
+
+        // ADR 0100: the controller cannot add containers to the Ludarium project, so the sidecars are a
+        // separate project that the controller never sees, reached on one external network.
+        foreach (var service in new[] { "eden2", "dolphin", "emulator-updater" })
+        {
+            Assert.Contains($"\n  {service}:\n", sidecars, StringComparison.Ordinal);
+            Assert.DoesNotContain($"\n  {service}:\n", switchCompose, StringComparison.Ordinal);
+        }
+        Assert.Equal(3, sidecars.Split("    networks:\n      - sidecars\n").Length - 1);
+        foreach (var document in new[] { sidecars, switchCompose })
+        {
+            Assert.Contains("name: ludarium-sidecars", document, StringComparison.Ordinal);
+            Assert.Contains("external: true", document, StringComparison.Ordinal);
+        }
+        Assert.DoesNotContain("depends_on", sidecars, StringComparison.Ordinal);
+        Assert.Contains("-p ludarium-sidecars", script, StringComparison.Ordinal);
+        Assert.Contains("SIDECAR_PROFILES", script, StringComparison.Ordinal);
+        Assert.Contains("docker network create ludarium-sidecars", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void UnraidContainersExposeStableDockerManMetadata()
     {
         var root = FindRepositoryRoot();
         var mainCompose = File.ReadAllText(Path.Combine(root, "deploy", "compose.yml"));
         var switchCompose = File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml"));
-        var dolphinCompose = File.ReadAllText(Path.Combine(root, "deploy", "compose.dolphin.yml"));
+        var dolphinCompose = File.ReadAllText(Path.Combine(root, "deploy", "compose.sidecars.yml"));
         var template = File.ReadAllText(Path.Combine(root, "deploy", "unraid", "my-Ludarium.xml"));
+        var legacyTemplate = File.ReadAllText(Path.Combine(root, "deploy", "ludarium-unraid.xml"));
 
         Assert.Contains("net.unraid.docker.webui: \"${LUDARIUM_PUBLIC_URL:-http://[IP]:[PORT:1230]/}\"", mainCompose, StringComparison.Ordinal);
         Assert.Contains("net.unraid.docker.webui: \"${SWITCH_PUBLIC_URL:-http://[IP]:[PORT:1262]/}\"", switchCompose, StringComparison.Ordinal);
-        Assert.Contains("net.unraid.docker.webui: \"${DOLPHIN_PUBLIC_URL:-http://[IP]:[PORT:1263]/}\"", dolphinCompose, StringComparison.Ordinal);
+        Assert.Contains("net.unraid.docker.webui: \"${DOLPHIN_PUBLIC_URL:-http://[IP]:[PORT:1265]/}\"", dolphinCompose, StringComparison.Ordinal);
+        Assert.Contains("net.unraid.docker.webui: \"${SWITCH2_PUBLIC_URL:-http://[IP]:[PORT:1267]/}\"", dolphinCompose, StringComparison.Ordinal);
         Assert.Contains("net.unraid.docker.managed: \"dockerman\"", mainCompose, StringComparison.Ordinal);
         Assert.Contains("net.unraid.docker.managed: \"dockerman\"", switchCompose, StringComparison.Ordinal);
         Assert.Contains("net.unraid.docker.managed: \"dockerman\"", dolphinCompose, StringComparison.Ordinal);
 
-        foreach (var document in new[] { mainCompose, switchCompose, dolphinCompose, template })
+        // DockerMan shows the shipped PNG; the former SVG path was never installed on the host.
+        Assert.True(File.Exists(Path.Combine(root, "deploy", "unraid", "Ludarium-icon.png")));
+        foreach (var document in new[] { mainCompose, switchCompose, dolphinCompose, template, legacyTemplate })
         {
-            Assert.Contains("/boot/config/plugins/dockerMan/images/Ludarium-icon.svg", document, StringComparison.Ordinal);
-            Assert.DoesNotContain("Ludarium-icon.png", document, StringComparison.Ordinal);
+            Assert.Contains("/boot/config/plugins/dockerMan/images/Ludarium-icon.png", document, StringComparison.Ordinal);
+            Assert.DoesNotContain("Ludarium-icon.svg", document, StringComparison.Ordinal);
         }
     }
 

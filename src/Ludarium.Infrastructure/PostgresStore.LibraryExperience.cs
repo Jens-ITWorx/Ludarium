@@ -30,6 +30,7 @@ public sealed partial class PostgresStore
         ("wii", "Nintendo Wii", "Nintendo", [], true),
         ("wii-u", "Nintendo Wii U", "Nintendo", ["wiiu"], true),
         ("switch", "Nintendo Switch", "Nintendo", ["nsw"], true),
+        ("switch2", "Nintendo Switch 2", "Nintendo", ["ns2", "switch 2"], true),
         ("gb", "Nintendo Game Boy", "Nintendo", ["game-boy"], false),
         ("gbc", "Nintendo Game Boy Color", "Nintendo", ["game-boy-color"], false),
         ("gba", "Nintendo Game Boy Advance", "Nintendo", ["game-boy-advance"], false),

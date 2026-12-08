@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { PlatformVisual, platformPresentation } from "./PlatformVisual";
+import { PlatformVisual, platformAssetSize, platformPresentation } from "./PlatformVisual";
 
 describe("PlatformVisual", () => {
   it("maps every platform in the dedicated presentation matrix to unique hardware artwork", () => {
@@ -23,6 +23,11 @@ describe("PlatformVisual", () => {
     expect(platformPresentation("future-console").asset).toBe("generic-platform.svg");
   });
 
+  it("shows the PC as standalone hardware like the consoles, not a photo of a shop", () => {
+    expect(platformPresentation("windows").asset).toBe("windows-cutout.png");
+    expect(platformAssetSize("windows-cutout.png")).toEqual([700, 700]);
+  });
+
   it("renders dedicated local artwork with a visible platform classification", () => {
     const { container } = render(<PlatformVisual platform="n64" />);
 
@@ -37,5 +42,24 @@ describe("PlatformVisual", () => {
 
     expect(container.querySelector("img")).toHaveAttribute("src", "/platforms/switch-cutout.png");
     expect(screen.queryByText("Hybrid console")).not.toBeInTheDocument();
+  });
+
+  it("reserves each image's intrinsic box and decodes it off the main thread", () => {
+    const { container } = render(<PlatformVisual platform="psvita" />);
+    const image = container.querySelector("img");
+    expect(image).toHaveAttribute("width", "960");
+    expect(image).toHaveAttribute("height", "586");
+    expect(image).toHaveAttribute("decoding", "async");
+    expect(image).toHaveAttribute("loading", "lazy");
+  });
+
+  it("knows the intrinsic size of every bundled platform asset", () => {
+    const platforms = ["ps5", "ps4", "ps3", "windows", "switch", "psx", "3ds", "nds", "psvita", "wii", "wiiu", "gamecube",
+      "n64", "psp", "gba", "ps2", "gbc", "gb", "nes", "snes", "xbox", "xbox360", "xboxone", "xboxseries", "future-console"];
+    for (const platform of platforms) {
+      const { asset } = platformPresentation(platform);
+      const sized = platformAssetSize(asset);
+      expect(sized, asset).not.toBe(platformAssetSize("missing.png"));
+    }
   });
 });

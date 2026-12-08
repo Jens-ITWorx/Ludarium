@@ -6,11 +6,14 @@ import type {
   Page,
   Review,
   ReviewGroup,
+  ReviewGroupPreview,
+  ReviewOperationSummary,
   Status,
 } from "../../api/types";
-import { Empty, LoadFailure, Loading, Overlay } from "../../components/Overlay";
-import { ArchivePipeline } from "../../components/ArchivePipeline";
+import { Empty, LiveRegion, LoadFailure, Overlay, Skeleton } from "../../components/Overlay";
 import { href } from "../../app/routes";
+import { useConfirm } from "../../components/ConfirmDialog";
+import { countOf, formatDateTime, formatNumber, plural } from "../../i18n/format";
 type Item = {
   id: string;
   kind: "review" | "finding" | "summary";
@@ -61,13 +64,31 @@ export function Attention({
   const [severityFilter, setSeverityFilter] = useState("all");
   const [ageFilter, setAgeFilter] = useState("all");
   const [priorityOrder, setPriorityOrder] = useState("recommended");
+  const [grouping, setGrouping] = useState<"Title" | "Folder">("Title");
+  const [includeDisabled, setIncludeDisabled] = useState(false);
+  const [scope, setScope] = useState<ReviewGroupPreview | null>(null);
+  const [operations, setOperations] = useState<ReviewOperationSummary[] | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterTrigger = useRef<HTMLButtonElement>(null);
+  // The phone filter panel closes on Escape like every other transient surface, and hands focus back.
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setFiltersOpen(false);
+      filterTrigger.current?.focus();
+    };
+    addEventListener("keydown", close);
+    return () => removeEventListener("keydown", close);
+  }, [filtersOpen]);
   const [page, setPage] = useState(1);
   const [loadError, setLoadError] = useState<LoadErrorState | null>(null);
   const [actionError, setActionError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [reloadVersion, setReloadVersion] = useState(0);
   const trigger = useRef<HTMLElement | null>(null);
+  const confirmation = useConfirm();
+  const resolveNote = useRef<HTMLTextAreaElement>(null);
   const activeCategory = useRef<HTMLAnchorElement | null>(null);
   const currentCategory = useRef("");
   const loadGeneration = useRef(0);
@@ -100,6 +121,8 @@ export function Attention({
       if (severityFilter !== "all") groupParameters.set("severity", severityFilter);
       if (since) groupParameters.set("since", since);
       groupParameters.set("order", priorityOrder === "impact" ? "Impact" : priorityOrder === "newest" ? "Newest" : "Recommended");
+      groupParameters.set("grouping", grouping);
+      if (includeDisabled) groupParameters.set("includeDisabled", "true");
       const [r, groups] = await Promise.all([
       api<Page<Review>>(
         `/review-items?state=${requestedState}&page=1&pageSize=${reviewPrefixLimit}`,
@@ -108,9 +131,11 @@ export function Attention({
       api<Page<ReviewGroup>>(`/review-group-items?${groupParameters}`, { signal }),
       ]);
       if (signal?.aborted || currentCategory.current !== requestedCategory || loadGeneration.current !== generation) return;
-      setReviews(r);
-      setReviewGroups(groups.items);
-      setReviewGroupTotal(groups.total);
+      // A partial or older server can omit an empty page's items; the view treats that as empty
+      // rather than throwing while it renders.
+      setReviews({ ...r, items: r.items ?? [], total: r.total ?? 0 });
+      setReviewGroups(groups.items ?? []);
+      setReviewGroupTotal(groups.total ?? 0);
       setLoadedCategory(requestedCategory);
       void contextRequest.then(([healthResult, statusResult]) => {
         if (signal?.aborted || currentCategory.current !== requestedCategory || loadGeneration.current !== generation) return;
@@ -139,15 +164,52 @@ export function Attention({
     trigger.current = null;
     void load(category, controller.signal);
     return () => controller.abort();
-  }, [category, query, libraryFilter, platformFilter, severityFilter, ageFilter, priorityOrder, page, reloadVersion]);
+  }, [category, query, libraryFilter, platformFilter, severityFilter, ageFilter, priorityOrder, grouping, includeDisabled, page, reloadVersion]);
+  // The exact scope of a selected group is shown before any decision is offered.
+  const selectedIds = selected?.group?.reviewIds;
+  useEffect(() => {
+    setScope(null);
+    if (!selectedIds?.length) return;
+    const controller = new AbortController();
+    // The scope is supporting detail: a failed preview never blocks the decision itself.
+    Promise.resolve()
+      .then(() => api<ReviewGroupPreview>("/review-groups/preview", { method: "POST", body: JSON.stringify({ ids: selectedIds }), signal: controller.signal }))
+      .then((preview) => { if (!controller.signal.aborted) setScope(preview); }).catch(() => undefined);
+    return () => controller.abort();
+  }, [selectedIds]);
+  async function loadOperations() {
+    try { setOperations(await api<ReviewOperationSummary[]>("/review-operations?limit=20")); }
+    catch { setOperations([]); }
+  }
+  async function undoOperation(id: string) {
+    await performAction(async () => {
+      await api(`/review-operations/${id}/undo`, { method: "POST" });
+      if (undo?.id === id) setUndo(null);
+      await Promise.all([load(category), loadOperations()]);
+      refreshStatus();
+    });
+  }
   useEffect(() => {
     activeCategory.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
   }, [category, reviews]);
   const currentLoadError = loadError?.category === category ? loadError.message : "";
+  const heading = (count?: string) => <header className="page-heading">
+    <div>
+      <h1>Attention</h1>
+      <p>
+        One prioritized inbox for decisions, missing files, integrity
+        changes and unknown content.
+      </p>
+    </div>
+    {count && <span className="attention-count">{count}</span>}
+  </header>;
   if (loadedCategory !== category || !reviews) {
-    return currentLoadError
-      ? <LoadFailure title="Attention couldn’t be loaded" text={currentLoadError} onRetry={() => setReloadVersion((value) => value + 1)} />
-      : <Loading />;
+    return <>
+      {heading()}
+      {currentLoadError
+        ? <LoadFailure title="Attention couldn’t be loaded" text={currentLoadError} onRetry={() => setReloadVersion((value) => value + 1)} />
+        : <Skeleton variant="rows" count={5} />}
+    </>;
   }
   const reviewsById = new Map(reviews.items.map((review) => [review.id, review]));
   const visibleReviews: Item[] = reviewGroups.map((group) => ({
@@ -155,8 +217,8 @@ export function Attention({
     kind: "review",
     category: group.category,
     title: group.totalCount && group.totalCount > group.count
-      ? `${group.count.toLocaleString()} of ${group.totalCount.toLocaleString()} items · ${plainReason(group.reason)}`
-      : `${group.count.toLocaleString()} ${group.count === 1 ? "item" : "items"} · ${plainReason(group.reason)}`,
+      ? `${formatNumber(group.count)} of ${formatNumber(group.totalCount)} items · ${plainReason(group.reason)}`
+      : `${countOf(group.count, "item", "items")} · ${plainReason(group.reason)}`,
     why: `${group.pathPattern} · ${group.recommendedAction}`,
     severity: group.severity,
     review: group.count === 1 ? reviewsById.get(group.reviewIds[0]) : undefined,
@@ -184,7 +246,7 @@ export function Attention({
       id: "unknown-summary",
       kind: "summary",
       category: "unknown",
-      title: `${status.unknownArtifacts.toLocaleString()} files are not identified yet`,
+      title: `${countOf(status.unknownArtifacts, "file is", "files are")} not identified yet`,
       why: "They remain safely inventoried. Review only when identification matters to you.",
       severity: "Notice",
     });
@@ -207,14 +269,14 @@ export function Attention({
   }
   const libraries = [...new Set(reviewGroups.flatMap((group) => group.library ? [group.library] : []))].sort();
   const platforms = [...new Set(reviewGroups.flatMap((group) => group.platform ? [group.platform] : []))].sort();
-  const cutoff = ageFilter === "day" ? 1 : ageFilter === "week" ? 7 : ageFilter === "month" ? 30 : null;
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const filteredItems = items.filter((item) => {
     const group = item.group;
     if (libraryFilter !== "all" && group?.library !== libraryFilter) return false;
     if (platformFilter !== "all" && group?.platform !== platformFilter) return false;
     if (severityFilter !== "all" && item.severity !== severityFilter) return false;
-    if (cutoff && group && Date.now() - new Date(group.oldestAt).getTime() > cutoff * 86_400_000) return false;
+    // Age is filtered by the server (on each group's newest record); checking the oldest record here
+    // as well hid groups that had recent activity but began before the cut-off.
     return !normalizedQuery || `${item.title} ${item.why} ${group?.library ?? ""} ${group?.platform ?? ""}`.toLocaleLowerCase().includes(normalizedQuery);
   }).toSorted((left, right) => {
     if (priorityOrder === "impact") return (right.group?.estimatedBytes ?? 0) - (left.group?.estimatedBytes ?? 0) || (right.count ?? 1) - (left.count ?? 1);
@@ -286,6 +348,41 @@ export function Attention({
     await load(category);
     refreshStatus();
   }
+  async function resolveGroup(item: Item, note: string) {
+    if (!item.group) throw new Error("This review group is no longer available. Reload Attention before acting.");
+    const result = await api<{ id: string }>("/review-groups/resolve", {
+      method: "POST",
+      body: JSON.stringify({
+        ids: item.group.reviewIds,
+        expectedCount: item.group.count,
+        // The server requires a resolution; an operator who adds no note still leaves a clear record.
+        resolution: note.trim() || "Resolved exact review group after operator review",
+      }),
+    });
+    setUndo({ id: result.id, kind: "operation", message: "Decision resolved." });
+    setSelected(null);
+    await load(category);
+    refreshStatus();
+  }
+  function confirmResolve(item: Item) {
+    if (!item.group) return;
+    const count = item.group.count;
+    confirmation.confirm({
+      title: "Resolve this group?",
+      body: <>
+        <p>{count === 1
+          ? "The review record in this group moves to Resolved history. Nothing in your source library is changed."
+          : `All ${formatNumber(count)} review records in this group move to Resolved history. Nothing in your source library is changed.`}</p>
+        <label className="field confirm-note">
+          <span>Note (optional)</span>
+          <textarea ref={resolveNote} maxLength={500} rows={3} placeholder="What did you check or decide?" />
+        </label>
+        <small>You can undo this right after, or reopen the group later from Resolved history.</small>
+      </>,
+      confirmLabel: "Resolve group",
+      onConfirm: () => resolveGroup(item, resolveNote.current?.value ?? ""),
+    });
+  }
   async function applyBulkAction(item: Item, action: "ClassifySupportContent" | "AcceptPlatform" | "ExcludeFolderPattern") {
     if (!item.group) return;
     const result = await api<{ id: string }>("/review-groups/apply", {
@@ -325,22 +422,27 @@ export function Attention({
   }
   return (
     <>
-      <header className="page-heading">
-        <div>
-          <h1>Attention</h1>
-          <p>
-            One prioritized inbox for decisions, missing files, integrity
-            changes and unknown content.
-          </p>
+      {heading(category === "deferred"
+        ? `${formatNumber(reviews.total)} deferred · ${formatNumber(grouped.length)} shown`
+        : category === "resolved"
+          ? `${formatNumber(reviews.total)} resolved · ${formatNumber(grouped.length)} shown`
+          : `${countOf(visibleReviewRecords, "review record", "review records")} · ${countOf(visibleFindings, "finding", "findings")} · ${countOf(visibleSummaries, "summary", "summaries")}`)}
+      {health?.worker?.state === "Stalled" && (
+        <div className="operation-load-warning" role="status">
+          <span><strong>Background work is stalled.</strong> No progress since {health.worker.lastProgressAt ? formatDateTime(health.worker.lastProgressAt) : "start-up"} ({health.worker.activity}). Scans, hashing and backups wait until it recovers; restart Ludarium if this persists.</span>
         </div>
-        <span className="attention-count">
-          {category === "deferred"
-            ? `${reviews.total.toLocaleString()} deferred · ${grouped.length.toLocaleString()} shown`
-            : category === "resolved"
-              ? `${reviews.total.toLocaleString()} resolved · ${grouped.length.toLocaleString()} shown`
-              : `${visibleReviewRecords.toLocaleString()} review ${visibleReviewRecords === 1 ? "record" : "records"} · ${visibleFindings.toLocaleString()} ${visibleFindings === 1 ? "finding" : "findings"} · ${visibleSummaries.toLocaleString()} ${visibleSummaries === 1 ? "summary" : "summaries"}`}
-        </span>
-      </header>
+      )}
+      {(health?.disk?.state === "Low" || health?.disk?.state === "Critical") && (
+        <div className="operation-load-warning" role="status">
+          <span>
+            <strong>{health.disk.state === "Critical" ? "Disk space is critically low." : "Disk space is low."}</strong>{" "}
+            {health.disk.volumes.filter((volume) => volume.state === "Low" || volume.state === "Critical").map((volume) => (
+              <span key={volume.name}><span>{volume.name}</span>: {bytes(volume.freeBytes ?? 0)} · </span>
+            ))}
+            {health.disk.state === "Critical" ? "Nightly scans and hashing wait until there is room. The database stops when the disk is full." : "The database stops when the disk is full, so free up space on the server."}
+          </span>
+        </div>
+      )}
       <nav className="filter-tabs" aria-label="Attention categories">
         {categories.map(([id, label]) => (
           <a
@@ -354,7 +456,7 @@ export function Attention({
           </a>
         ))}
       </nav>
-      <button className="mobile-filter-trigger secondary attention-filter-trigger" aria-expanded={filtersOpen} aria-controls="attention-filters" onClick={() => setFiltersOpen((value) => !value)}>
+      <button ref={filterTrigger} className="mobile-filter-trigger secondary attention-filter-trigger" aria-expanded={filtersOpen} aria-controls="attention-filters" onClick={() => setFiltersOpen((value) => !value)}>
         {filtersOpen ? "Close filters" : "Filters"}
       </button>
       <div id="attention-filters" className={`attention-filters ${filtersOpen ? "mobile-open" : ""}`} aria-label="Filter attention items">
@@ -364,6 +466,8 @@ export function Attention({
         <label className="field"><span>Severity</span><select value={severityFilter} onChange={(event) => { setSeverityFilter(event.target.value); setPage(1); }}><option value="all">All severities</option>{["Critical", "Warning", "Notice"].map((value) => <option key={value}>{value}</option>)}</select></label>
         <label className="field"><span>Age</span><select value={ageFilter} onChange={(event) => { setAgeFilter(event.target.value); setPage(1); }}><option value="all">Any age</option><option value="day">Last 24 hours</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option></select></label>
         <label className="field"><span>Prioritize</span><select value={priorityOrder} onChange={(event) => { setPriorityOrder(event.target.value); setPage(1); }}><option value="recommended">Recommended first</option><option value="impact">Largest storage impact</option><option value="newest">Most recent</option></select></label>
+        <label className="field"><span>Group by</span><select value={grouping} onChange={(event) => { setGrouping(event.target.value as "Title" | "Folder"); setPage(1); }}><option value="Title">Title folder</option><option value="Folder">Exact folder</option></select></label>
+        <label className="choice compact-choice"><input type="checkbox" checked={includeDisabled} onChange={(event) => { setIncludeDisabled(event.target.checked); setPage(1); }} /><span><b>Include disabled libraries</b></span></label>
       </div>
       {hasActiveFilters && <div className="filter-chips" aria-label="Active attention filters">
         {query && <button onClick={() => { setQuery(""); setPage(1); }}><span>Search:</span> <span data-l10n="off">{query}</span> <span aria-hidden="true">×</span></button>}
@@ -373,30 +477,30 @@ export function Attention({
         {ageFilter !== "all" && <button onClick={() => { setAgeFilter("all"); setPage(1); }}>Age filter <span aria-hidden="true">×</span></button>}
         <button className="reset" onClick={() => { setQuery(""); setLibraryFilter("all"); setPlatformFilter("all"); setSeverityFilter("all"); setAgeFilter("all"); setPage(1); }}>Reset filters</button>
       </div>}
-      {undo && (
-        <div className="undo" role="status">
-          <span>{undo.message}</span>
-          <button disabled={actionBusy} onClick={() => void undoLastAction()}>{actionBusy ? "Undoing…" : "Undo"}</button>
-        </div>
-      )}
+      {/* Mounted before the first decision so the confirmation is announced when it appears. */}
+      <LiveRegion>
+        {undo && (
+          <div className="undo on-dark">
+            <span>{undo.message}</span>
+            <button disabled={actionBusy} onClick={() => void undoLastAction()}>{actionBusy ? "Undoing…" : "Undo"}</button>
+          </div>
+        )}
+      </LiveRegion>
       {currentLoadError && (
         <div className="operation-load-warning" role="alert"><span><strong>Attention may be out of date.</strong> {currentLoadError}</span><button className="secondary compact" onClick={() => setReloadVersion((value) => value + 1)}>Try again</button></div>
       )}
       {actionError && !selected && <div className="operation-load-warning" role="alert"><span><strong>Attention action failed.</strong> {actionError}</span></div>}
       {openView && (
-        <><section className="attention-evidence-story" aria-labelledby="attention-evidence-title">
-          <div><span className="eyebrow">EXPLAINABLE DECISIONS</span><h2 id="attention-evidence-title">Evidence before action</h2><p>Ludarium keeps competing interpretations separate until you make a scoped, reversible choice.</p></div>
-          <ArchivePipeline state={grouped.length ? "warning" : "complete"} activeStage={grouped.length ? 3 : 4} compact label="Archive evidence flows into an explicit play or review decision" />
-        </section><section className="attention-workbench-summary" aria-label="Review workflow summary">
-          <span><b>{reviewGroupTotal.toLocaleString()}</b><small>grouped causes</small></span>
-          <span><b>{status?.criticalFindings?.toLocaleString() ?? "—"}</b><small>critical first</small></span>
-          <span><b>{grouped.length.toLocaleString()}</b><small>shown in this view</small></span>
+        <><section className="attention-workbench-summary" aria-label="Review workflow summary">
+          <span><b>{formatNumber(reviewGroupTotal)}</b><small>{plural(reviewGroupTotal, "grouped cause", "grouped causes")}</small></span>
+          <span><b>{status ? formatNumber(status.criticalFindings) : "—"}</b><small>{status?.criticalFindings ? plural(status.criticalFindings, "critical finding", "critical findings") : "no critical findings"}</small></span>
+          <span><b>{formatNumber(grouped.length)}</b><small>shown in this view</small></span>
           <p>Related evidence is grouped before any action is offered, so a decision stays scoped, reversible and understandable.</p>
         </section></>
       )}
       <p className="attention-result-limit">
         <strong>Complete filtered view.</strong>{" "}
-        {`${reviews.total.toLocaleString()} review records are consolidated into ${reviewGroupTotal.toLocaleString()} matching grouped causes, loaded one server page at a time.`}
+        {`${countOf(reviews.total, "review record", "review records")} in ${countOf(reviewGroupTotal, "grouped cause", "grouped causes")}.`}
       </p>
       {!grouped.length ? (
         <Empty
@@ -414,8 +518,9 @@ export function Attention({
                 setSelected(item);
               }}
             >
-              <i className={`priority ${tone(item.severity)}`} />
+              <i className={`priority ${tone(item.severity)}`} aria-hidden="true" />
               <span>
+                <span className={`severity-pill ${tone(item.severity)}`}>{severityLabel(item.severity)}</span>
                 <b>{item.title}</b>
                 {/* A finding's heading is its first sentence, so a single-sentence cause was
                     printed twice, one line under the other. The detail appears when it adds
@@ -428,10 +533,26 @@ export function Attention({
           ))}
         </div>
       )}
+      <details className="operation-history" onToggle={(event) => { if ((event.currentTarget as HTMLDetailsElement).open && operations === null) void loadOperations(); }}>
+        <summary>Recent bulk decisions</summary>
+        {operations === null ? <p className="capability-note">Loading…</p> : !operations.length ? <p className="capability-note">No bulk decisions yet.</p> : (
+          <ul>
+            {operations.map((operation) => (
+              <li key={operation.id}>
+                <span>
+                  <b data-l10n="off">{operation.scopePattern ?? operation.resolution}</b>
+                  <small>{`${countOf(operation.reviews, "review", "reviews")} · ${formatDateTime(operation.createdAt)}`}{operation.undoneAt ? ` · undone ${formatDateTime(operation.undoneAt)}` : ""}</small>
+                </span>
+                {!operation.undoneAt && <button className="secondary compact" disabled={actionBusy} onClick={() => void undoOperation(operation.id)}>Undo</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
       {pageCount > 1 && (
         <div className="pager" aria-label="Attention result pages">
           <button disabled={currentPage === 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
-          <span>{`Page ${currentPage} of ${pageCount} · ${reviewGroupTotal.toLocaleString()} grouped causes`}</span>
+          <span>{`Page ${formatNumber(currentPage)} of ${formatNumber(pageCount)} · ${countOf(reviewGroupTotal, "grouped cause", "grouped causes")}`}</span>
           <button disabled={currentPage === pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>Next</button>
         </div>
       )}
@@ -441,8 +562,9 @@ export function Attention({
           onClose={() => setSelected(null)}
           returnFocus={trigger.current}
         >
+          {confirmation.dialog}
           <span className={`status-pill ${tone(selected.severity)}`}>
-            {selected.severity}
+            {severityLabel(selected.severity)}
           </span>
           <section className="detail-section">
             <h3>Why this matters</h3>
@@ -460,13 +582,21 @@ export function Attention({
                 : "Inspect the affected library or file. Ludarium will never change source content automatically."}
             </p>
             {selected.group && <small>{selected.group.totalCount && selected.group.totalCount > selected.group.count
-              ? `This action is restricted to ${selected.group.count.toLocaleString()} of ${selected.group.totalCount.toLocaleString()} identifiers in this preview. The remaining group stays available for a later exact operation.`
-              : `This action is restricted to the ${selected.group.count.toLocaleString()} ${selected.group.count === 1 ? "identifier" : "identifiers"} in this preview. If any reviewed identifier changes, the operation is rejected and must be reloaded.`}</small>}
+              ? `This action is restricted to ${formatNumber(selected.group.count)} of ${formatNumber(selected.group.totalCount)} identifiers in this preview. The remaining group stays available for a later exact operation.`
+              : `This action is restricted to the ${countOf(selected.group.count, "identifier", "identifiers")} in this preview. If any reviewed identifier changes, the operation is rejected and must be reloaded.`}</small>}
           </section>
+          {selected.group && <section className="detail-section review-scope" aria-live="polite">
+            <h3>Scope of this decision</h3>
+            {!scope ? <p className="capability-note">Checking the exact scope…</p> : <>
+              <p>{`${countOf(scope.reviews, "review", "reviews")} · ${countOf(scope.artifacts, "file", "files")} · ${bytes(scope.bytes)}`}{scope.libraries.length ? ` · ${scope.libraries.join(", ")}` : ""}{scope.platforms.length ? ` · ${scope.platforms.map(platformName).join(", ")}` : ""}</p>
+              {scope.samplePaths.length > 0 && <ul className="scope-paths">{scope.samplePaths.map((path) => <li key={path} data-l10n="off">{path}</li>)}</ul>}
+              {scope.artifacts > scope.samplePaths.length && <small>{`and ${formatNumber(scope.artifacts - scope.samplePaths.length)} more`}</small>}
+            </>}
+          </section>}
           {category === "resolved" && (selected.group || selected.review) && <section className="detail-section attention-resolution">
             <h3>Recorded outcome</h3>
             <p data-l10n={selectedResolution ? "off" : undefined}>{selectedResolution || "Resolved without a single shared recorded note."}</p>
-            <small>{selected.group?.resolvedAt || selected.review?.resolvedAt ? `Resolved ${new Date((selected.group?.resolvedAt || selected.review?.resolvedAt)!).toLocaleString()}` : "Resolution time unavailable"}</small>
+            <small>{selected.group?.resolvedAt || selected.review?.resolvedAt ? `Resolved ${formatDateTime((selected.group?.resolvedAt || selected.review?.resolvedAt)!)}` : "Resolution time unavailable"}</small>
           </section>}
           {actionError && <p className="error" role="alert">{actionError}</p>}
           {selected.sourceState === "Deferred" && selected.group && <div className="dialog-actions">
@@ -480,7 +610,8 @@ export function Attention({
               <button disabled={actionBusy} onClick={() => void performAction(() => defer(selected))}>Defer</button>
               {selected.group?.category === "unknown" && <button disabled={actionBusy} onClick={() => void performAction(() => applyBulkAction(selected, "ClassifySupportContent"))}>Classify as support content</button>}
               {selected.group?.category === "unknown" && selected.group.pathPattern.endsWith("/*") && <button disabled={actionBusy} onClick={() => void performAction(() => applyBulkAction(selected, "ExcludeFolderPattern"))}>{`Exclude ${selected.group.pathPattern}`}</button>}
-              {selected.group?.category === "unknown" && selected.group.platform && <button disabled={actionBusy} onClick={() => void performAction(() => applyBulkAction(selected, "AcceptPlatform"))}>{`Accept ${selected.group.platform} platform`}</button>}
+              {selected.group?.category === "unknown" && selected.group.platform && <button disabled={actionBusy} onClick={() => void performAction(() => applyBulkAction(selected, "AcceptPlatform"))}>{`Accept ${platformName(selected.group.platform)} platform`}</button>}
+              {selected.group.category !== "unknown" && <button disabled={actionBusy} onClick={() => confirmResolve(selected)}>Resolve group</button>}
               {selected.group.category !== "unknown" && <a className="button primary" href={href("Activity", "scans")} onClick={() => setSelected(null)}>Verify with a scan</a>}
             </div>
           )}
@@ -535,6 +666,8 @@ const plainReason = (r: string) =>
     .replace(/classification/gi, "identification");
 const plainFinding = (f: Finding) =>
   `${f.category.replace(/artifact/gi, "File")}: ${f.message.split(".").shift()}`;
+const severityLabel = (s: string) =>
+  ({ Critical: "Critical", Error: "Critical", Warning: "Warning", Notice: "Notice", Info: "Info" } as Record<string, string>)[s] ?? s;
 const tone = (s: string) =>
   s.toLowerCase().includes("critical") || s.toLowerCase().includes("error")
     ? "danger"

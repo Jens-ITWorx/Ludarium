@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Login } from "./Login";
 import { languageStorageKey, useLocaleDocument } from "../i18n/locale";
 
@@ -9,7 +9,10 @@ function LoginHarness() {
 }
 
 describe("Login", () => {
+  // The screen asks the server how to sign in; these tests are about a server with no password set.
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ password: false }), { status: 200 })))));
   afterEach(() => {
+    vi.unstubAllGlobals();
     cleanup();
     localStorage.removeItem(languageStorageKey);
   });

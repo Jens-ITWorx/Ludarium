@@ -9,6 +9,13 @@ describe("route state", () => {
     expect(parseRoute()).toMatchObject({ page: "Library", section: "games", filter: "ps5" });
   });
 
+  it("carries the playable-only filter, so Home can link to the games that start", () => {
+    location.hash = `${href("Library", "games")}&playable=true`;
+    expect(parseRoute()).toMatchObject({ page: "Library", section: "games", playable: true });
+    location.hash = href("Library", "games");
+    expect(parseRoute().playable).toBe(false);
+  });
+
   it("maps legacy destinations without losing their intent", () => {
     location.hash = "#Review%20Center";
     expect(parseRoute()).toMatchObject({ page: "Attention", section: "decisions" });

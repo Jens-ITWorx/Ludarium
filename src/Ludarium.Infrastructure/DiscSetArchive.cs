@@ -28,7 +28,7 @@ public static class DiscSetArchive
     public const long MaximumDescriptorBytes = 256 * 1024;
 
     /// <summary>Redump multi-track discs stay well below this; a larger set is not a single disc.</summary>
-    public const int MaximumTrackFiles = 32;
+    public const int MaximumTrackFiles = 99;
 
     /// <summary>No retail game ships more discs than this, and each one costs a resolve.</summary>
     public const int MaximumDiscs = 12;

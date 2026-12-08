@@ -38,6 +38,7 @@ describe("locale", () => {
     expect(translateText("2 decisions · 3 items shown", "nl")).toBe("2 beslissingen · 3 items getoond");
     expect(translateText("9.406 resolved · 47 shown", "nl")).toBe("9.406 opgelost · 47 getoond");
     expect(translateText("Unknown content", "nl")).toBe("Onbekende inhoud");
+    expect(translateText("Extracted console title", "nl")).toBe("Uitgepakte consoletitel");
   });
 
   it("translates dynamic operational counts", () => {
@@ -77,7 +78,7 @@ describe("locale", () => {
       .toBe("Uitgebreide metadata is nog niet lokaal opgeslagen. Bestands- en versiegegevens blijven volledig offline beschikbaar.");
     expect(translateText("Your saves, with an evidence trail", "nl")).toBe("Je saves, met een controleerbaar bewijsspoor");
     expect(translateText("Inspect missing bundle members before resolving.", "nl")).toBe("Controleer ontbrekende bundelonderdelen vóór je het item oplost.");
-    expect(translateText("ISOLATED PLAYER REQUIRED", "nl")).toBe("GEÏSOLEERDE SPELER VEREIST");
+    expect(translateText("Needs its own tab", "nl")).toBe("Heeft een eigen tabblad nodig");
     expect(translateText("Open the PSP player in its own tab", "nl")).toBe("Open de PSP-speler in een eigen tabblad");
     expect(translateText("PPSSPP uses threaded WebAssembly, which browsers only enable in an isolated top-level page. Your read-only game and Ludarium save data stay protected.", "nl"))
       .toBe("PPSSPP gebruikt WebAssembly-threads, die browsers alleen op een geïsoleerde hoofdpagina inschakelen. Je alleen-lezen game en Ludarium-savegegevens blijven beschermd.");
@@ -85,8 +86,7 @@ describe("locale", () => {
   });
 
   it("covers the Archive Atlas interface", () => {
-    expect(translateText("ARCHIVE TOPOLOGY", "nl")).toBe("ARCHIEFTOPOLOGIE");
-    expect(translateText("WEIGHTED BY STORED DATA", "nl")).toBe("GEWOGEN OP OPGESLAGEN DATA");
+    expect(translateText("Read-only sources", "nl")).toBe("Alleen-lezen bronnen");
     expect(translateText("Archive share", "nl")).toBe("Aandeel bibliotheek");
     expect(translateText("Open this shelf", "nl")).toBe("Deze plank openen");
     expect(translateText("Your platforms", "nl")).toBe("Jouw platformen");

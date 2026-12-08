@@ -38,3 +38,16 @@ with the official `pspdev/pspdev` container pinned to
 130,008 bytes with SHA-256 `2ff952ec933c67ee6911049d77201da572aa7241e3f2ee7ff935ed61646964f4`;
 the compressed file SHA-256 is `6e405203a2bab4a7ab3d705e0b937d2ecc8350489f051dbfb58d194e577b02f4`.
 It contains no Sony firmware, keys, SDK data or commercial content.
+
+`psx/ludarium-psx-fixture-track1.bin.gz` is the PSX fixture as CUE/BIN, extracted from the checked-in CHD
+with `chdman extractcd` 0.251 (Debian bookworm). The track is 2,474,304 bytes of MODE2/2352 with SHA-256
+`f7a43fc22d061c54844788f8d711952742f3dc960e99f28ce87dd90f4654bee3`; the generator writes the matching
+one-track CUE sheet beside it.
+
+`Ludarium PSX Tracks Fixture/` is the same data track with 39 two-second silent audio tracks, 40 files in
+all. It proves a sheet with many files, and its names make a scan link a track rather than the sheet, the
+way most real single-folder dumps are linked. The silent track has SHA-256
+`19f0212a2c85ff556ebeb0e7ec8d5ac64299145a606f207ac650c4aab24bf73c`.
+
+`Ludarium SMC Fixture.smc` is the SNES fixture behind a 512-byte copier header, the variant that
+distinguishes most `.smc` dumps from a `.sfc`.

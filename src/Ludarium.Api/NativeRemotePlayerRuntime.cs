@@ -111,57 +111,127 @@ public sealed class NativeRemotePlayerProxyOptions
     }
 }
 
-public sealed class NativeRemotePlayerSessionStore(NativeRemotePlayer player, TimeProvider timeProvider)
+public sealed class NativeRemotePlayerSessionStore
 {
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(8);
+    public static readonly TimeSpan ReconnectGracePeriod = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<Guid, Entry> sessions = new();
     private readonly object gate = new();
+    private readonly TimeProvider timeProvider;
+    private readonly string? statePath;
 
-    public NativeRemotePlayer Player { get; } = player;
+    public NativeRemotePlayer Player { get; }
     public string CookieName => Player.CookieName;
     public string ProxyPath => Player.ProxyPath;
+    public bool PersistenceEnabled => statePath is not null;
+
+    public NativeRemotePlayerSessionStore(NativeRemotePlayer player, TimeProvider timeProvider,
+        string? persistenceRoot = null)
+    {
+        Player = player;
+        this.timeProvider = timeProvider;
+        persistenceRoot = ResolvePersistenceRoot(persistenceRoot);
+        if (persistenceRoot is null) return;
+
+        var root = Path.GetFullPath(persistenceRoot);
+        Directory.CreateDirectory(root);
+        statePath = Path.Combine(root, $"{player.Key}.json");
+        LoadPersistedState();
+    }
 
     public NativeRemotePlayerSessionTicket Create(Guid gameId, string launchUrl, string? externalUrl,
-        string? platform = null, bool exactGameLaunch = true)
+        string? platform = null, bool exactGameLaunch = true, bool reclaimDisconnected = false)
     {
         lock (gate)
         {
-            RemoveExpired();
-            if (sessions.Count >= Player.MaximumSessions) throw new NativeRemotePlayerCapacityException(Player);
+            RemoveExpiredCore();
             var now = timeProvider.GetUtcNow();
+            if (reclaimDisconnected)
+            {
+                foreach (var (id, entry) in sessions)
+                    if (entry.Connections == 0 && now - entry.DisconnectedAt >= ReconnectGracePeriod)
+                        sessions.TryRemove(id, out _);
+            }
+            if (sessions.Count >= Player.MaximumSessions) throw new NativeRemotePlayerCapacityException(Player);
             var token = Base64Url(RandomNumberGenerator.GetBytes(32));
             var descriptor = new NativeRemotePlayerSessionDescriptor(Guid.NewGuid(), gameId, Player.Key,
                 Player.Emulator, platform, launchUrl, externalUrl, now, now.Add(SessionLifetime),
                 exactGameLaunch, Player.SaveMode);
-            sessions[descriptor.Id] = new Entry(descriptor, SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+            sessions[descriptor.Id] = new Entry(descriptor, SHA256.HashData(Encoding.UTF8.GetBytes(token)), now);
+            PersistCore();
             return new(descriptor, token);
         }
     }
 
-    public bool Authorizes(string? token)
+    public bool Authorizes(string? token) => Authorize(token, connect: false) is not null;
+
+    public Guid? OpenConnection(string? token) => Authorize(token, connect: true);
+
+    private Guid? Authorize(string? token, bool connect)
     {
-        if (string.IsNullOrWhiteSpace(token)) return false;
+        if (string.IsNullOrWhiteSpace(token)) return null;
         var supplied = SHA256.HashData(Encoding.UTF8.GetBytes(token));
-        var now = timeProvider.GetUtcNow();
-        foreach (var entry in sessions.Values)
-            if (entry.Descriptor.ExpiresAt > now &&
-                CryptographicOperations.FixedTimeEquals(supplied, entry.TokenHash))
-                return true;
-        return false;
+        lock (gate)
+        {
+            if (RemoveExpiredCore()) PersistCore();
+            foreach (var entry in sessions.Values)
+                if (CryptographicOperations.FixedTimeEquals(supplied, entry.TokenHash))
+                {
+                    if (connect) entry.Connections++;
+                    return entry.Descriptor.Id;
+                }
+        }
+        return null;
     }
 
-    public NativeRemotePlayerSessionDescriptor? Get(Guid id) => sessions.TryGetValue(id, out var entry) &&
-        entry.Descriptor.ExpiresAt > timeProvider.GetUtcNow() ? entry.Descriptor : null;
+    public void CloseConnection(Guid id)
+    {
+        lock (gate)
+        {
+            if (!sessions.TryGetValue(id, out var entry) || entry.Connections == 0) return;
+            entry.Connections--;
+            if (entry.Connections == 0) entry.DisconnectedAt = timeProvider.GetUtcNow();
+        }
+    }
 
-    public bool End(Guid id) => sessions.TryRemove(id, out _);
+    public NativeRemotePlayerSessionDescriptor? Get(Guid id)
+    {
+        lock (gate)
+        {
+            if (RemoveExpiredCore()) PersistCore();
+            return sessions.TryGetValue(id, out var entry) ? entry.Descriptor : null;
+        }
+    }
+
+    public bool? IsConnected(Guid id)
+    {
+        lock (gate)
+        {
+            if (RemoveExpiredCore()) PersistCore();
+            return sessions.TryGetValue(id, out var entry) ? entry.Connections > 0 : null;
+        }
+    }
+
+    public bool End(Guid id)
+    {
+        lock (gate)
+        {
+            var removed = sessions.TryRemove(id, out _);
+            if (removed) PersistCore();
+            return removed;
+        }
+    }
 
     /// <summary>True while any capability this store issued is still live.</summary>
     public bool HasActiveSession
     {
         get
         {
-            var now = timeProvider.GetUtcNow();
-            return sessions.Values.Any(entry => entry.Descriptor.ExpiresAt > now);
+            lock (gate)
+            {
+                if (RemoveExpiredCore()) PersistCore();
+                return !sessions.IsEmpty;
+            }
         }
     }
 
@@ -179,17 +249,86 @@ public sealed class NativeRemotePlayerSessionStore(NativeRemotePlayer player, Ti
     public CookieOptions ExpiredCookie(bool secure, string? domain = null) =>
         Cookie(DateTimeOffset.UnixEpoch, secure, domain);
 
-    private void RemoveExpired()
+    private static string? ResolvePersistenceRoot(string? configured)
     {
+        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+        configured = Environment.GetEnvironmentVariable("LUDARIUM_NATIVE_SESSION_STATE_ROOT");
+        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+        return Directory.Exists("/app/data") ? "/app/data/native-player-sessions" : null;
+    }
+
+    private bool RemoveExpiredCore()
+    {
+        var removed = false;
         var now = timeProvider.GetUtcNow();
         foreach (var entry in sessions)
-            if (entry.Value.Descriptor.ExpiresAt <= now) sessions.TryRemove(entry.Key, out _);
+            if (entry.Value.Descriptor.ExpiresAt <= now && sessions.TryRemove(entry.Key, out _))
+                removed = true;
+        return removed;
+    }
+
+    private void LoadPersistedState()
+    {
+        if (statePath is null || !File.Exists(statePath)) return;
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<PersistedState>(File.ReadAllText(statePath));
+            if (persisted is null || persisted.Version != 1) return;
+            var now = timeProvider.GetUtcNow();
+            foreach (var entry in persisted.Sessions)
+            {
+                if (entry.Descriptor.Player.Equals(Player.Key, StringComparison.OrdinalIgnoreCase) &&
+                    entry.Descriptor.ExpiresAt > now && entry.TokenHash is { Length: 32 })
+                    sessions[entry.Descriptor.Id] = new(entry.Descriptor, entry.TokenHash, now);
+            }
+            // Rewrite once so expired or malformed records disappear deterministically.
+            PersistCore();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Invalid state must never grant access. Keep the corrupt file as evidence and start with
+            // an empty authorization set; a later valid session replaces it atomically.
+            sessions.Clear();
+        }
+    }
+
+    private void PersistCore()
+    {
+        if (statePath is null) return;
+        var state = new PersistedState(1, sessions.Values
+            .Select(entry => new PersistedEntry(entry.Descriptor, entry.TokenHash))
+            .OrderBy(entry => entry.Descriptor.CreatedAt)
+            .ToArray());
+        var temporary = $"{statePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, state);
+                stream.Flush(true);
+            }
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Move(temporary, statePath, true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
 
     private static string Base64Url(byte[] value) =>
         Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private sealed record Entry(NativeRemotePlayerSessionDescriptor Descriptor, byte[] TokenHash);
+    private sealed class Entry(NativeRemotePlayerSessionDescriptor descriptor, byte[] tokenHash, DateTimeOffset now)
+    {
+        public NativeRemotePlayerSessionDescriptor Descriptor { get; } = descriptor;
+        public byte[] TokenHash { get; } = tokenHash;
+        public DateTimeOffset DisconnectedAt { get; set; } = now;
+        public int Connections { get; set; }
+    }
+    internal sealed record PersistedEntry(NativeRemotePlayerSessionDescriptor Descriptor, byte[] TokenHash);
+    internal sealed record PersistedState(int Version, IReadOnlyList<PersistedEntry> Sessions);
 }
 
 /// <summary>Live state reported by a sidecar's own control endpoint.</summary>
@@ -448,6 +587,11 @@ public sealed class NativeRemotePlayerRuntime(
     public NativeRemotePlayerProxyOptions Proxy { get; } = proxy;
     public NativeRemotePlayerSessionStore Sessions { get; } = sessions;
     public NativeRemotePlayerControlClient Control { get; } = control;
+    public SemaphoreSlim SessionOperations { get; } = new(1);
+
+    // A standalone URL that bypasses this proxy would make an active player appear disconnected.
+    public bool CanReclaimDisconnectedSessions =>
+        Player == NativeRemotePlayerRegistry.Switch2 && (Proxy.PublicOrigin is not null || Proxy.ExternalPlayer is null);
 
     /// <summary>Configuration is complete for both the embedded proxy and exact-title control.</summary>
     public bool Configured => Proxy.Configured && Control.Configured;
@@ -460,7 +604,11 @@ public sealed class NativeRemotePlayerRuntime(
         }
     }
 
-    public void Dispose() => forwarder?.Dispose();
+    public void Dispose()
+    {
+        forwarder?.Dispose();
+        SessionOperations.Dispose();
+    }
 }
 
 /// <summary>All native remote players this deployment knows about, configured or not.</summary>

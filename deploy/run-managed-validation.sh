@@ -140,10 +140,15 @@ case "$profile" in
     esac
     cleanup_build_inputs
     trap - EXIT HUP INT TERM
-      LUDARIUM_IMAGE="$image" \
+    LUDARIUM_IMAGE="$image" \
       LUDARIUM_RELEASE_VERSION="${GITHUB_SHA:-$release}" \
       LUDARIUM_RELEASE_TOOL_CACHE="${LUDARIUM_RELEASE_TOOL_CACHE:-$default_release_cache}" \
       sh deploy/run-security-gates.sh
+    if [ "$profile" = full ]; then
+      LUDARIUM_IMAGE="$image" \
+        LUDARIUM_DOCKER_BUILD_NETWORK="$build_network" \
+        sh deploy/run-playjs-qualification.sh
+    fi
     ;;
 esac
 

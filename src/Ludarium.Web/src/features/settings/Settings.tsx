@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { countOf, formatDate, formatDateTime, formatNumber } from "../../i18n/format";
 import { api, apiUpload, bytes, platformName } from "../../api/client";
 import type {
   Capabilities,
   ArtworkReviewItem,
+  BackupInventory,
+  CatalogHealth,
+  DiskSpaceStatus,
+  HealthData,
+  HashBacklogStatus,
   CatalogSource,
   Library,
   LibraryHealth,
@@ -17,18 +23,28 @@ import type {
   RemotePlayerStatus,
 } from "../../api/types";
 import { ArtworkPreview } from "../../components/ArtworkPreview";
-import { Empty, LoadFailure, Loading, Overlay } from "../../components/Overlay";
+import { Empty, LiveRegion, LoadFailure, Loading, Overlay } from "../../components/Overlay";
+import { RouteErrorBoundary } from "../../components/RouteErrorBoundary";
+import { EmulatorSettings } from "./EmulatorSettings";
 import { LibraryRepair } from "./LibraryRepair";
+import { DuplicateGames } from "./DuplicateGames";
+import { LibraryOrganisation } from "./LibraryOrganisation";
+import { SignInSettings } from "./SignInSettings";
 import { gamepadNavigationEnabled, gamepadPreferenceEvent, gamepadPreferenceKey } from "../../components/GamepadNavigation";
 const sections = [
   ["libraries", "Libraries"],
   ["scanning", "Scanning"],
+  ["backups", "Backups"],
   ["repair", "Playability & naming"],
+  ["duplicates", "Duplicate games"],
+  ["organisation", "Library organisation"],
   ["catalogs", "Catalogs"],
   ["platforms", "Platforms"],
+  ["emulators", "Emulators"],
   ["firmware", "Firmware & keys"],
   ["artwork", "Cover quality"],
   ["appearance", "Appearance"],
+  ["signin", "Sign-in"],
   ["system", "System & diagnostics"],
   ["advanced", "Advanced"],
 ];
@@ -65,27 +81,41 @@ export function Settings({ section }: { section: string }) {
           ))}
         </nav>
         <section>
+          {/* One malformed response used to take the whole Settings route down with it. A section
+              now fails on its own, and the navigation beside it keeps working. */}
+          <RouteErrorBoundary key={view} area={sections.find(([id]) => id === view)?.[1] ?? "This section"}>
           {view === "libraries" ? (
             <Libraries />
           ) : view === "scanning" ? (
             <Scanning />
+          ) : view === "backups" ? (
+            <Backups />
           ) : view === "repair" ? (
             <LibraryRepair />
+          ) : view === "duplicates" ? (
+            <DuplicateGames />
+          ) : view === "organisation" ? (
+            <LibraryOrganisation />
           ) : view === "catalogs" ? (
             <Catalogs />
           ) : view === "platforms" ? (
             <PlatformDefinitions />
+          ) : view === "emulators" ? (
+            <EmulatorSettings />
           ) : view === "firmware" ? (
             <FirmwareSettings />
           ) : view === "artwork" ? (
             <ArtworkQuality />
           ) : view === "appearance" ? (
             <Appearance />
+          ) : view === "signin" ? (
+            <SignInSettings />
           ) : view === "system" ? (
             <System />
           ) : (
             <Advanced />
           )}
+          </RouteErrorBoundary>
         </section>
       </div>
     </>
@@ -180,11 +210,11 @@ function Libraries() {
                 className={`library-state ${!l.enabled || (l.isAvailable && l.isReadOnly) ? "good" : "warn"}`}
               />
               <div>
-                <h3>{l.name}</h3>
-                <p>{l.path}</p>
+                <h3 data-l10n="off">{l.name}</h3>
+                <p data-l10n="off">{l.path}</p>
                 <div className="status-line">
                   <span>{l.enabled ? "Active" : "Dormant"}</span>
-                  <span>{l.kind}</span>
+                  <span>{libraryKindLabels[l.kind] ?? l.kind}</span>
                   <span>{l.isAvailable ? "Online" : "Offline"}</span>
                   {l.hasEntries === false && <span>Current source is empty</span>}
                   <span>
@@ -192,10 +222,10 @@ function Libraries() {
                       ? "Read-only protected"
                       : "Safety not confirmed"}
                   </span>
-                  <span>{(() => { const scan = scans.find((item) => item.libraryId === l.id); return scan ? `${scan.mode} scan ${scan.state.toLowerCase()} · ${scan.itemsCompleted.toLocaleString()} files` : "No scan history"; })()}</span>
+                  <span>{(() => { const scan = scans.find((item) => item.libraryId === l.id); return scan ? `${scan.mode === "Deep" ? "Full" : scan.mode} scan ${scan.state.toLowerCase()} · ${countOf(scan.itemsCompleted, "file", "files")}` : "No scan history"; })()}</span>
                   <span>
                     {l.lastVerifiedAt
-                      ? `Checked ${new Date(l.lastVerifiedAt).toLocaleDateString()}`
+                      ? `Checked ${formatDate(l.lastVerifiedAt)}`
                       : "Not checked yet"}
                   </span>
                 </div>
@@ -203,22 +233,23 @@ function Libraries() {
                   const summary = health.find((item) => item.libraryId === l.id);
                   return summary ? (
                     <div className="library-health-facts">
-                      <span><b>{summary.games.toLocaleString()}</b> games</span>
-                      <span><b>{summary.artifacts.toLocaleString()}</b> files</span>
-                      <span><b>{summary.detectedPlatforms.length}</b> platforms</span>
-                      <span><b>{summary.lastFullScan ? new Date(summary.lastFullScan).toLocaleDateString() : "—"}</b> last full scan</span>
-                      <span><b>{summary.lastIncrementalScan ? new Date(summary.lastIncrementalScan).toLocaleDateString() : "—"}</b> last quick scan</span>
+                      <span>{countOf(summary.games, "game", "games")}</span>
+                      <span>{countOf(summary.artifacts, "file", "files")}</span>
+                      <span>{countOf(summary.detectedPlatforms.length, "platform", "platforms")}</span>
+                      <span><b>{summary.lastFullScan ? formatDate(summary.lastFullScan) : "—"}</b> last full scan</span>
+                      <span><b>{summary.lastIncrementalScan ? formatDate(summary.lastIncrementalScan) : "—"}</b> last quick scan</span>
                       {l.hasEntries === false && summary.artifacts > 0 && <span><b>Retained</b> catalog protected until this source returns</span>}
                     </div>
                   ) : null;
                 })()}
                 <details>
                   <summary>Advanced scan settings</summary>
-                  <p>
-                    Hash policy: {l.hashPolicy} · archive inspection:{" "}
-                    {l.inspectArchives ? "on" : "off"} · concurrency:{" "}
-                    {l.maxConcurrency} · recursive: {l.recursive ? "yes" : "no"}
-                  </p>
+                  <dl className="library-scan-settings">
+                    <div><dt>Hash policy</dt><dd>{hashPolicyLabels[l.hashPolicy] ?? l.hashPolicy}</dd></div>
+                    <div><dt>Archive inspection</dt><dd>{l.inspectArchives ? "On" : "Off"}</dd></div>
+                    <div><dt>Concurrency</dt><dd>{formatNumber(l.maxConcurrency)}</dd></div>
+                    <div><dt>Subfolders</dt><dd>{l.recursive ? "Included" : "Not included"}</dd></div>
+                  </dl>
                   {l.hashPolicy === "OnDemand" && <p className="capability-note">Integrity scans hash every file on demand; quick scans remain metadata-only.</p>}
                 </details>
               </div>
@@ -250,6 +281,8 @@ function Libraries() {
     </>
   );
 }
+const libraryKindLabels: Record<string, string> = { Mixed: "Mixed", ROMs: "ROMs", Windows: "Windows", "Disc images": "Disc images" };
+const hashPolicyLabels: Record<string, string> = { Sha256: "SHA-256 for every file", CatalogCompatible: "Catalog-compatible hashes", OnDemand: "On demand" };
 function AddLibrary({
   onClose,
   onAdded,
@@ -366,15 +399,32 @@ function AddLibrary({
 }
 function Scanning() {
   const [settings, setSettings] = useState<OperationalSettings | null>(null);
+  const [backlog, setBacklog] = useState<HashBacklogStatus | null>(null);
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState("");
   const [reloadVersion, setReloadVersion] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [startingHash, setStartingHash] = useState(false);
   useEffect(() => {
     const controller = new AbortController(); setLoadError("");
     api<OperationalSettings>("/system/settings", { signal: controller.signal }).then(setSettings).catch((error) => { if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Scanning settings could not be loaded."); });
+    // The backlog figure is supporting detail; the settings stay usable without it.
+    api<HashBacklogStatus>("/system/hash-backlog", { signal: controller.signal }).then(setBacklog).catch(() => undefined);
     return () => controller.abort();
   }, [reloadVersion]);
+  async function hashNow() {
+    setStartingHash(true);
+    setMessage("");
+    try {
+      await api("/system/hash-backlog", { method: "POST" });
+      setMessage("Hashing is queued. It runs between scans and follows the read-rate cap.");
+      setReloadVersion((value) => value + 1);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Hashing could not be started.");
+    } finally {
+      setStartingHash(false);
+    }
+  }
   if (loadError && !settings) return <LoadFailure title="Scanning settings couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />;
   if (!settings) return <Loading />;
   async function save(e: React.FormEvent) {
@@ -437,13 +487,165 @@ function Scanning() {
             </label>
           ))}
         </fieldset>
-        <button className="primary" disabled={saving}>{saving ? "Saving…" : "Save scanning settings"}</button>
-        {message && (
-          <p className="notice" role="status">
-            {message}
+        <fieldset>
+          <legend>Nightly maintenance</legend>
+          <p className="capability-note">
+            Quick scans skip hashing. In the maintenance window Ludarium hashes those files at a capped read rate and pauses whenever a scan needs the disks.
           </p>
-        )}
+          <label className="choice">
+            <input type="checkbox" checked={settings.nightlyScanEnabled} onChange={(event) => setSettings({ ...settings, nightlyScanEnabled: event.target.checked })} />
+            <span><b>Quick-scan every enabled library at night</b><small>Keeps new, moved and removed files current. Files that disappeared are marked Missing, never deleted.</small></span>
+          </label>
+          <label className="choice">
+            <input type="checkbox" checked={settings.hashBacklogEnabled} onChange={(event) => setSettings({ ...settings, hashBacklogEnabled: event.target.checked })} />
+            <span><b>Hash unhashed files at night</b><small>Exact duplicates, moves and catalog matches need a hash.</small></span>
+          </label>
+          <div className="field-row">
+            <label className="field">
+              <span>Window opens</span>
+              <select value={settings.maintenanceWindowStartHour} onChange={(event) => setSettings({ ...settings, maintenanceWindowStartHour: Number(event.target.value) })}>
+                {hours.map((hour) => <option value={hour} key={hour}>{hourLabel(hour)}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>Window closes</span>
+              <select value={settings.maintenanceWindowEndHour} onChange={(event) => setSettings({ ...settings, maintenanceWindowEndHour: Number(event.target.value) })}>
+                {hours.map((hour) => <option value={hour} key={hour}>{hourLabel(hour)}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>Read rate</span>
+              <select value={settings.hashRateMegabytesPerSecond} onChange={(event) => setSettings({ ...settings, hashRateMegabytesPerSecond: Number(event.target.value) })}>
+                {hashRates.map(([rate, label]) => <option value={rate} key={rate}>{label}</option>)}
+              </select>
+            </label>
+          </div>
+          {backlog && (
+            <div className="backlog-status">
+              <p>
+                {backlog.files === 0
+                  ? "Every present file in an enabled library has a hash."
+                  : `${countOf(backlog.files, "file", "files")} (${bytes(backlog.bytes)}) still need a hash.`}
+                {backlog.job && (backlog.job.state === "Queued" || backlog.job.state === "Leased") ? " Hashing is running." : ""}
+              </p>
+              {backlog.files > 0 && <button type="button" onClick={hashNow} disabled={startingHash}>{startingHash ? "Queueing…" : "Hash now"}</button>}
+            </div>
+          )}
+        </fieldset>
+        <button className="primary" disabled={saving}>{saving ? "Saving…" : "Save scanning settings"}</button>
+        <LiveRegion>{message && <p className="notice">{message}</p>}</LiveRegion>
       </form>
+    </>
+  );
+}
+const hours = Array.from({ length: 24 }, (_, hour) => hour);
+const hourLabel = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
+const hashRates: [number, string][] = [[10, "10 MB/s"], [25, "25 MB/s"], [40, "40 MB/s"], [80, "80 MB/s"], [160, "160 MB/s"], [0, "Unlimited"]];
+const backupIntervals: [number, string][] = [[0, "Off"], [6, "Every 6 hours"], [12, "Every 12 hours"], [24, "Daily"], [168, "Weekly"]];
+function Backups() {
+  const [settings, setSettings] = useState<OperationalSettings | null>(null);
+  const [inventory, setInventory] = useState<BackupInventory | null>(null);
+  const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [starting, setStarting] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController(); setLoadError("");
+    Promise.all([
+      api<OperationalSettings>("/system/settings", { signal: controller.signal }),
+      api<BackupInventory>("/system/backups", { signal: controller.signal }),
+    ]).then(([loadedSettings, loadedInventory]) => { setSettings(loadedSettings); setInventory(loadedInventory); })
+      .catch((error) => { if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Backups could not be loaded."); });
+    return () => controller.abort();
+  }, [reloadVersion]);
+  if (loadError && !settings) return <LoadFailure title="Backups couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />;
+  if (!settings || !inventory) return <Loading />;
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!settings || saving) return;
+    setSaving(true);
+    setMessage("");
+    try {
+      const saved = await api<OperationalSettings>("/system/settings", {
+        method: "PUT",
+        body: JSON.stringify({ ...settings, expectedVersion: settings.version }),
+      });
+      setSettings(saved);
+      setMessage("Backup schedule saved.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "The backup schedule could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function backUpNow() {
+    setStarting(true);
+    setMessage("");
+    try {
+      await api("/system/backups", { method: "POST" });
+      setMessage("A backup is queued. It appears here once it is written and verified.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "The backup could not be started.");
+    } finally {
+      setStarting(false);
+    }
+  }
+  const latest = inventory.items[0];
+  return (
+    <>
+      <div className="section-heading">
+        <div>
+          <h2>Backups</h2>
+          <p>
+            Verified copies of the catalog database: games, decisions, overrides and history. Library files are never part of a backup.
+          </p>
+        </div>
+        {inventory.enabled && <button onClick={backUpNow} disabled={starting}>{starting ? "Queueing…" : "Back up now"}</button>}
+      </div>
+      {!inventory.enabled ? (
+        <Empty
+          title="No backup location is configured"
+          text="Mount a writable directory and set LUDARIUM_BACKUP_PATH to it. Keep a copy off this server as well; a backup on the same disk does not survive that disk."
+        />
+      ) : (
+        <>
+          <form className="settings-form" onSubmit={save}>
+            <label className="field">
+              <span>Schedule</span>
+              <select value={settings.backupIntervalHours} onChange={(event) => setSettings({ ...settings, backupIntervalHours: Number(event.target.value) })}>
+                {backupIntervals.map(([hours, label]) => <option value={hours} key={hours}>{label}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>Backups to keep</span>
+              <input type="number" min={1} max={90} value={settings.backupRetentionCount}
+                onChange={(event) => setSettings({ ...settings, backupRetentionCount: Number(event.target.value) })} />
+            </label>
+            <button className="primary" disabled={saving}>{saving ? "Saving…" : "Save backup schedule"}</button>
+          </form>
+          <LiveRegion>{message && <p className="notice">{message}</p>}</LiveRegion>
+          {!inventory.items.length ? (
+            <Empty title="No backups yet" text="The first scheduled backup is written within a few minutes, or start one now." />
+          ) : (
+            <>
+              <p className="capability-note">
+                Latest backup {formatDateTime(latest.createdAt)} · {countOf(inventory.items.length, "backup", "backups")} kept in {inventory.directory}
+              </p>
+              <div className="simple-list backup-list">
+                {inventory.items.map((item) => (
+                  <article key={item.name}>
+                    <span>
+                      <b>{formatDateTime(item.createdAt)}</b>
+                      <small>{item.name} · {bytes(item.size)}{item.sha256 ? ` · SHA-256 ${item.sha256.slice(0, 12)}…` : ""}</small>
+                    </span>
+                  </article>
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
     </>
   );
 }
@@ -488,7 +690,7 @@ function Catalogs() {
           const snapshot = providers.find((item) => item.provider === provider.name);
           return <article key={provider.id}>
             <header><span><b>{provider.name}</b><small>{provider.capabilities.join(" · ")}</small></span><span className={`status-pill ${provider.configured ? snapshot?.state === "Degraded" ? "warn" : "good" : "quiet"}`}>{provider.configured ? snapshot?.state ?? "Configured" : "Optional"}</span></header>
-            <p>{provider.message || (snapshot?.lastSuccessfulSyncAt ? `Last successful sync ${new Date(snapshot.lastSuccessfulSyncAt).toLocaleString()}.` : "Ready for the next metadata refresh.")}</p>
+            <p>{provider.message || (snapshot?.lastSuccessfulSyncAt ? `Last successful sync ${formatDateTime(snapshot.lastSuccessfulSyncAt)}.` : "Ready for the next metadata refresh.")}</p>
             <div className="inline-actions"><a href={provider.attributionUrl} target="_blank" rel="noreferrer">Provider documentation ↗</a><button className="secondary compact" onClick={async () => {
               setMessage(`Validating ${provider.name}…`);
               try {
@@ -502,7 +704,7 @@ function Catalogs() {
       </div>
       {providers.length > 0 && <div className="simple-list">
         {providers.map((provider) => { const expired = new Date(provider.expiresAt).getTime() <= Date.now(); return <article key={provider.id}>
-          <span><b>{provider.provider}</b><small>Snapshot {provider.version} · cached {new Date(provider.retrievedAt).toLocaleDateString()} · {provider.lastSuccessfulSyncAt ? `last successful ${new Date(provider.lastSuccessfulSyncAt).toLocaleDateString()}` : "no successful sync"}</small></span>
+          <span><b>{provider.provider}</b><small>Snapshot {provider.version} · cached {formatDate(provider.retrievedAt)} · {provider.lastSuccessfulSyncAt ? `last successful ${formatDate(provider.lastSuccessfulSyncAt)}` : "no successful sync"}</small></span>
           <span className={`status-pill ${provider.state === "Ready" && !expired ? "good" : "warn"}`}>{expired || provider.state === "Expired" ? "Refresh due" : provider.state}</span>
         </article>})}
       </div>}
@@ -523,7 +725,7 @@ function Catalogs() {
                 <b>{c.name}</b>
                 <small>
                   {c.format} · version {c.version} ·{" "}
-                  {c.entryCount.toLocaleString()} entries
+                  {formatNumber(c.entryCount)} entries
                 </small>
               </span>
               <span className="status-pill good">{c.state}</span>
@@ -591,7 +793,7 @@ function FirmwareSettings() {
         <div><dt>Running title</dt><dd className={player.running ? "ready" : "quiet"}>{player.running ? "Playing now" : "Idle"}</dd></div>
       </dl>
     </section>)}
-    {loadError && !items ? <LoadFailure title="Firmware status couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} /> : !items ? <Loading /> : <div className="firmware-list">{items.map((item) => {
+    {loadError && !items ? <LoadFailure title="Firmware status couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} /> : !items ? <Loading /> : !items.length && !Object.keys(remotePlayers ?? {}).length ? <Empty title="No firmware or keys are needed yet" text="None of the players on this server asks for firmware or key files. When one does, its slots appear here." /> : <div className="firmware-list">{items.map((item) => {
       const key = `${item.platform}/${item.slot}`;
       return <article key={key}>
         <div><span className={`status-pill ${item.asset ? "good" : "quiet"}`}>{item.asset ? "Configured" : "Missing"}</span><h3>{item.label}</h3><p>{platformName(item.platform)} · {item.runtimeState}</p></div>
@@ -698,7 +900,7 @@ function Appearance() {
             <i className={id} />
             <b>{label}</b>
             <small>
-              {id === "system" ? "Follow this device" : `${label} interface`}
+              {id === "system" ? "Follow this device" : id === "dark" ? "Dark interface" : "Light interface"}
             </small>
           </button>
         ))}
@@ -745,13 +947,22 @@ function ControllerNavigation() {
     </>
   );
 }
+const supportLevelLabels: Record<string, string> = { Verified: "Verified", Static: "Static", Partial: "Partial", Experimental: "Experimental" };
+const catalogStateLabel: Record<string, string> = { Healthy: "Healthy", Degraded: "Needs attention", Offline: "Offline", NotConfigured: "Not configured" };
+const diskStateLabel: Record<string, string> = { Ok: "Enough space", Low: "Low on space", Critical: "Critically low", Unknown: "Not reported" };
 function System() {
   const [metrics, setMetrics] = useState<OperationalMetrics | null>(null);
+  const [catalogHealth, setCatalogHealth] = useState<CatalogHealth | null>(null);
+  const [disk, setDisk] = useState<DiskSpaceStatus | null>(null);
   const [loadError, setLoadError] = useState("");
   const [reloadVersion, setReloadVersion] = useState(0);
   useEffect(() => {
     const controller = new AbortController(); setLoadError("");
     api<OperationalMetrics>("/system/metrics", { signal: controller.signal }).then(setMetrics).catch((error) => { if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "System metrics could not be loaded."); });
+    Promise.resolve().then(() => api<CatalogHealth>("/system/catalog-health", { signal: controller.signal }))
+      .then((health) => { if (!controller.signal.aborted) setCatalogHealth(health); }).catch(() => undefined);
+    Promise.resolve().then(() => api<HealthData>("/system/health", { signal: controller.signal }))
+      .then((health) => { if (!controller.signal.aborted) setDisk(health?.disk ?? null); }).catch(() => undefined);
     return () => controller.abort();
   }, [reloadVersion]);
   return (
@@ -768,16 +979,28 @@ function System() {
       <div className="system-cards">
         <article>
           <b>Operational pulse</b>
-          <p>{metrics ? `${metrics.jobs.active} active jobs · ${metrics.jobs.queued} queued · ${metrics.scans.averageItemsPerSecond.toLocaleString()} files/s` : "Loading current activity…"}</p>
+          <p>{metrics?.jobs && metrics.scans ? `${formatNumber(metrics.jobs.active ?? 0)} active jobs · ${formatNumber(metrics.jobs.queued ?? 0)} queued · ${formatNumber(metrics.scans.averageItemsPerSecond ?? 0)} files/s` : metrics || loadError ? "Not reported by this server" : "Loading current activity…"}</p>
         </article>
         <article>
           <b>Review & artwork</b>
-          <p>{metrics ? `${metrics.review.items.toLocaleString()} items in ${metrics.review.groups.toLocaleString()} groups · ${metrics.artwork.needingReview.toLocaleString()} games have a cover candidate to review` : "Loading quality metrics…"}</p>
+          <p>{metrics?.review && metrics.artwork ? `${formatNumber(metrics.review.items ?? 0)} items in ${formatNumber(metrics.review.groups ?? 0)} groups · ${formatNumber(metrics.artwork.needingReview ?? 0)} games have a cover candidate to review` : metrics || loadError ? "Not reported by this server" : "Loading quality metrics…"}</p>
         </article>
-        <article>
-          <b>Provider health</b>
-          <p>{metrics ? `${metrics.providers.configured} configured · ${metrics.providers.degraded} degraded` : "Loading provider health…"}</p>
+        <article className="catalog-health">
+          <b>Providers & catalogs</b>
+          {catalogHealth ? <>
+            <span className={`status-pill ${catalogHealth.state === "Healthy" ? "good" : catalogHealth.state === "NotConfigured" ? "" : "warn"}`}>{catalogStateLabel[catalogHealth.state] ?? catalogHealth.state}</span>
+            <p>{`${countOf(catalogHealth.providers.filter((provider) => provider.configured).length, "provider configured", "providers configured")} · ${countOf(catalogHealth.catalogs.length, "identification catalog", "identification catalogs")}`}</p>
+            {catalogHealth.issues.length > 0 && <ul>{catalogHealth.issues.slice(0, 4).map((issue) => <li key={issue}>{issue}</li>)}</ul>}
+            <a href="#Settings?view=catalogs">Manage providers and catalogs</a>
+          </> : <p>{metrics?.providers ? `${formatNumber(metrics.providers.configured ?? 0)} configured · ${formatNumber(metrics.providers.degraded ?? 0)} degraded` : metrics || loadError ? "Not reported by this server" : "Loading provider health…"}</p>}
         </article>
+        {disk && disk.volumes.length > 0 && (
+          <article className="catalog-health">
+            <b>Disk space</b>
+            <span className={`status-pill ${disk.state === "Ok" ? "good" : disk.state === "Unknown" ? "" : "warn"}`}>{diskStateLabel[disk.state] ?? disk.state}</span>
+            <ul>{disk.volumes.map((volume) => <li key={volume.name}><span>{volume.name}</span>: {volume.freeBytes === null ? <span>not reported</span> : <>{bytes(volume.freeBytes)} <span>free</span></>}</li>)}</ul>
+          </article>
+        )}
         <article>
           <b>Offline core</b>
           <p>
@@ -827,26 +1050,26 @@ function Advanced() {
         <>
           <div className="capability-summary">
             <span>
-              Source mutation{" "}
+              <span>Source mutation</span>
               <b>{caps.sourceMutation ? "Enabled" : "Disabled"}</b>
             </span>
             <span>
-              Executable launch{" "}
+              <span>Executable launch</span>
               <b>{caps.executableLaunch ? "Enabled" : "Disabled"}</b>
             </span>
             <span>
-              Telemetry <b>{caps.telemetry ? "Enabled" : "Disabled"}</b>
+              <span>Telemetry</span>
+              <b>{caps.telemetry ? "Enabled" : "Disabled"}</b>
             </span>
           </div>
           <details className="capabilities">
             <summary>Analyzer capability list</summary>
-            {caps.formats.map((f) => (
+            {!(caps.formats ?? []).length && <p className="capability-note">This server reported no analyzer formats.</p>}
+            {(caps.formats ?? []).map((f) => (
               <div key={f.id}>
                 <span>
                   <b>{platformName(f.id)}</b>
-                  <small>
-                    {f.level} · version {f.version}
-                  </small>
+                  <small>{`${supportLevelLabels[f.level] ?? f.level} · version ${f.version}`}</small>
                 </span>
                 <span
                   className={`status-pill ${f.supported ? "good" : "quiet"}`}

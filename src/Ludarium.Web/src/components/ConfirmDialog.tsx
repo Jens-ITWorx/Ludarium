@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { inertOutside, isTopLayer, trapTab } from "./modal";
 
 export type ConfirmRequest = {
   title: string;
@@ -21,32 +22,36 @@ export type ConfirmRequest = {
 export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; onClose: () => void }) {
   const dialog = useRef<HTMLDivElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const titleId = useRef(`confirm-${Math.random().toString(36).slice(2, 9)}`);
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  // A destructive confirmation starts on Cancel, so an Enter pressed out of habit cannot delete.
+  const destructive = Boolean(request.destructive);
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const restore = dialog.current ? inertOutside(dialog.current) : () => undefined;
     document.body.style.overflow = "hidden";
-    confirmButton.current?.focus();
+    (destructive ? cancelButton.current : confirmButton.current)?.focus();
     const keyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); onClose(); return; }
-      if (event.key !== "Tab" || !dialog.current) return;
-      const focusable = [...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]),a[href]")];
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      if (!isTopLayer(dialog.current)) return;
+      if (event.key === "Escape") { event.stopPropagation(); onCloseRef.current(); return; }
+      if (event.key === "Tab") { event.stopPropagation(); trapTab(event, dialog.current); }
     };
     addEventListener("keydown", keyboard, true);
     return () => {
       document.body.style.overflow = previousOverflow;
       removeEventListener("keydown", keyboard, true);
-      previouslyFocused?.focus();
+      restore();
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
-  }, [onClose]);
+    // Runs once per dialog: re-running on a new `onClose` identity used to steal focus back to the
+    // confirm button on every parent render.
+  }, []);
 
   const confirm = async () => {
     setBusy(true);
@@ -69,7 +74,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
         <div className="confirm-body">{request.body}</div>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="dialog-actions">
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>Cancel</button>
+          <button ref={cancelButton} type="button" className="secondary" disabled={busy} onClick={onClose}>Cancel</button>
           <button
             ref={confirmButton}
             type="button"

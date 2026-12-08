@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./AppShell";
 import type { Route } from "./routes";
 import { useLocaleDocument } from "../i18n/locale";
@@ -71,5 +71,41 @@ describe("AppShell wayfinding", () => {
     fireEvent.click(screen.getByRole("button", { name: "EN" }));
     await waitFor(() => expect(screen.getAllByRole("link", { name: "Home" }).length).toBeGreaterThan(0));
     expect(localStorage.getItem("ludarium.language")).toBe("en");
+  });
+
+  it("skips to the content without changing the route", () => {
+    history.replaceState(null, "", "#Library?view=games");
+    render(<ShellHarness />);
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    fireEvent.click(skip);
+    expect(document.getElementById("content")).toHaveFocus();
+    expect(location.hash).toBe("#Library?view=games");
+  });
+
+  it("opens an account panel instead of signing out on the first click", async () => {
+    const signOut = vi.fn();
+    function Harness() {
+      const locale = useLocaleDocument();
+      return <AppShell locale={locale} route={libraryRoute} status={null} onSignOut={signOut}><p>Library content</p></AppShell>;
+    }
+    render(<Harness />);
+    const account = screen.getByRole("button", { name: "Account and preferences" });
+    fireEvent.click(account);
+    expect(signOut).not.toHaveBeenCalled();
+    const panel = screen.getByRole("region", { name: "Account and preferences" });
+    expect(account).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Light" }));
+    expect(localStorage.getItem("ludarium.theme")).toBe("light");
+    expect(within(panel).getByRole("button", { name: "Light" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Account and preferences" })).not.toBeInTheDocument());
+    await waitFor(() => expect(account).toHaveFocus());
+
+    fireEvent.click(account);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(signOut).toHaveBeenCalledTimes(1);
+    localStorage.removeItem("ludarium.theme");
   });
 });

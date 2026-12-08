@@ -74,8 +74,6 @@ public sealed class NativeBrowserPlayService(
                 ? "The playlist does not resolve to a complete, bounded set of present read-only discs."
                 : "The CUE sheet does not resolve to a complete, bounded set of present read-only track files.");
         if (!capability.Available) throw new ResourceConflictException(capability.Message);
-        if (await store.CountActiveBrowserPlaySessionsAsync(DateTimeOffset.UtcNow, ct) >= maximumConcurrentSessions)
-            throw new ResourceConflictException("Browser-play capacity is currently in use. Exit another session and try again.");
 
         var platform = BrowserPlayPolicy.GetPlatform(candidate.Platform)!;
         var id = Guid.NewGuid();
@@ -93,7 +91,8 @@ public sealed class NativeBrowserPlayService(
         var stored = new BrowserPlaySession(id, gameId, candidate.ArtifactId, PlaySessionState.Ready,
             platform.Platform, emulator, platform.Core, safeLaunchUrl, Sha256(secret), now,
             now.AddHours(2));
-        await store.SaveBrowserPlaySessionAsync(stored, actor, ct);
+        if (!await BrowserPlayAdmission.TrySaveAsync(store, stored, maximumConcurrentSessions, actor, ct))
+            throw new ResourceConflictException("Browser-play capacity is currently in use. Exit another session and try again.");
 
         // The capability secret lives in the fragment so it is never sent with the initial page request
         // or persisted in the database. player.js forwards it only to the scoped content endpoint.

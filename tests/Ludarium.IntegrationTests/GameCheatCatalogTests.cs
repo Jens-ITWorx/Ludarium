@@ -88,6 +88,27 @@ public sealed class GameCheatCatalogTests
         }
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task AnUnreachableSourceMeansNoCheatsRatherThanAFailedRequest(HttpStatusCode status)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "ludarium-cheat-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var catalog = new GameCheatCatalog(directory, new HttpClient(new StubHandler(_ => new HttpResponseMessage(status))));
+
+            var result = await catalog.FindAsync("Fixture Game", "nes", CancellationToken.None);
+
+            Assert.False(result.Available);
+            Assert.Equal("SourceUnavailable", result.State);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> response) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

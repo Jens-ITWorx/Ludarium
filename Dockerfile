@@ -22,33 +22,50 @@ RUN fetch() { \
     && printf '%s\n' 'EmulatorJS 4.2.3 update metadata is resolved from the bundled same-origin version.json; no runtime CDN request is allowed.' > /emulatorjs/LUDARIUM_PATCHES.txt \
     && rm /tmp/emulatorjs.7z
 
-FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40 AS playjs
-ARG PLAYJS_UPSTREAM_COMMIT=04bde0df87ee7c0e2f0151b51bb2cc22c88541da
-ARG PLAYJS_JS_SHA256=5599ff16ae5e3534f9b779736aedfa20661821d57be7f03e587e31ef8d090317
-ARG PLAYJS_WASM_SHA256=de3ae0efdd7938d1b5ac754a096ec180094d64702ae84b962c4bb9f79abb1da7
-ARG PLAYJS_LICENSE_SHA256=e9089da5950600267bb657503aba6eb59cb679b455c2997d341d83144144daab
-RUN fetch() { \
-      url="$1"; destination="$2"; attempt=1; \
-      while :; do \
-        if wget -q -T 60 "$url" -O "${destination}.part"; then mv "${destination}.part" "$destination"; return 0; fi; \
-        rm -f "${destination}.part"; \
-        [ "$attempt" -lt 5 ] || return 1; \
-        sleep "$attempt"; attempt=$((attempt + 1)); \
-      done; \
-    } \
+# Play!.js is compiled from one immutable upstream source revision with the same Emscripten version
+# used by upstream's JavaScript workflow. Runtime bytes never come from the mutable production CDN.
+FROM emscripten/emsdk:4.0.1@sha256:b768192dc2511004995863f9ef910c3e22f700e24d587f0a092d65b872d3b29f AS playjs
+ARG PLAYJS_SOURCE_COMMIT=d44bfa1814b729d4a3ed3c6c3a945432d5ee5bbe
+# Play!'s CMakePresets.json uses preset schema 4 (CMake >= 3.23); the emsdk image ships CMake 3.22.
+ARG CMAKE_VERSION=3.31.6
+ARG CMAKE_SHA256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ninja-build ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl --fail --location --silent --show-error --retry 5 \
+      "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+      -o /tmp/cmake.tar.gz \
+    && echo "${CMAKE_SHA256}  /tmp/cmake.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/cmake.tar.gz -C /opt \
+    && rm /tmp/cmake.tar.gz
+ENV PATH="/opt/cmake-3.31.6-linux-x86_64/bin:${PATH}"
+WORKDIR /src
+RUN git init play \
+    && cd play \
+    && git remote add origin https://github.com/jpd002/Play-.git \
+    && git fetch --depth 1 origin "${PLAYJS_SOURCE_COMMIT}" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${PLAYJS_SOURCE_COMMIT}" \
+    && git config url.https://github.com/.insteadOf git://github.com/ \
+    && git submodule sync --recursive \
+    && git submodule update --init --recursive
+WORKDIR /src/play
+RUN emcmake cmake --preset wasm-ninja \
+    && cmake --build --preset wasm-ninja-release --parallel 2 \
     && mkdir -p /playjs \
-    && fetch https://playjs.purei.org/Play.js /playjs/Play.js \
-    && fetch https://playjs.purei.org/Play.wasm /playjs/Play.wasm \
-    && fetch "https://raw.githubusercontent.com/jpd002/Play-/${PLAYJS_UPSTREAM_COMMIT}/License.txt" /playjs/LICENSE.txt \
-    && echo "${PLAYJS_JS_SHA256}  /playjs/Play.js" | sha256sum -c - \
-    && echo "${PLAYJS_WASM_SHA256}  /playjs/Play.wasm" | sha256sum -c - \
-    && echo "${PLAYJS_LICENSE_SHA256}  /playjs/LICENSE.txt" | sha256sum -c - \
+    && cp build_cmake/build/wasm-ninja/Source/ui_js/Release/Play.js /playjs/Play.js \
+    && cp build_cmake/build/wasm-ninja/Source/ui_js/Release/Play.wasm /playjs/Play.wasm \
+    && cp License.txt /playjs/LICENSE.txt \
     && printf '%s\n' \
-      "source=https://github.com/jpd002/Play-" \
-      "commit=${PLAYJS_UPSTREAM_COMMIT}" \
-      "Play.js.sha256=${PLAYJS_JS_SHA256}" \
-      "Play.wasm.sha256=${PLAYJS_WASM_SHA256}" \
-      "License.txt.sha256=${PLAYJS_LICENSE_SHA256}" > /playjs/PROVENANCE.txt
+      "runtime_source=https://github.com/jpd002/Play-" \
+      "source_commit=${PLAYJS_SOURCE_COMMIT}" \
+      "emscripten_version=4.0.1" \
+      "cmake_version=${CMAKE_VERSION}" \
+      "emscripten_image=emscripten/emsdk@sha256:b768192dc2511004995863f9ef910c3e22f700e24d587f0a092d65b872d3b29f" \
+      "Play.js.sha256=$(sha256sum /playjs/Play.js | awk '{print $1}')" \
+      "Play.wasm.sha256=$(sha256sum /playjs/Play.wasm | awk '{print $1}')" \
+      "License.txt.sha256=$(sha256sum /playjs/LICENSE.txt | awk '{print $1}')" > /playjs/PROVENANCE.txt
 
 FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40 AS n64wasm
 ARG N64WASM_COMMIT=bfac222f8a27287022844b47000328531834e9c1
@@ -95,18 +112,22 @@ COPY --from=n64wasm /n64wasm/ ./src/Ludarium.Api/wwwroot/n64wasm/
 RUN dotnet publish src/Ludarium.Api/Ludarium.Api.csproj -c Release --no-restore -o /app/publish /p:UseAppHost=false \
     && dotnet publish src/Ludarium.HealthCheck/Ludarium.HealthCheck.csproj -c Release --no-restore -o /app/health /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.11-azurelinux3.0-distroless@sha256:c2fbd15651452871430ce3fbd0083c128b376dbac786797be1c7dd4091d20a23 AS final
-ARG LUDARIUM_SOURCE_REVISION=local
-ARG LUDARIUM_RELEASE_VERSION=unversioned
-LABEL org.opencontainers.image.revision="${LUDARIUM_SOURCE_REVISION}"
-LABEL org.opencontainers.image.version="${LUDARIUM_RELEASE_VERSION}"
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.15-azurelinux3.0-distroless@sha256:cc62624ed65e094785e3a5efc2a85da2635204b383fd619f2c50df59fdb14260 AS final
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://0.0.0.0:8734 \
+    LUDARIUM_LIBRARY_ROOT=/library \
     DOTNET_EnableDiagnostics=0 \
+    DOTNET_hostBuilder__reloadConfigOnChange=false \
     LUDARIUM_EXPORTS=/app/exports
 COPY --from=build --chown=$APP_UID:0 /app/publish ./
 COPY --from=build --chown=$APP_UID:0 /app/health ./health/
 USER $APP_UID
 EXPOSE 8734
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["dotnet", "/app/health/Ludarium.HealthCheck.dll"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --start-interval=5s --retries=3 CMD ["dotnet", "/app/health/Ludarium.HealthCheck.dll"]
 ENTRYPOINT ["dotnet", "Ludarium.Api.dll"]
+# Release identity goes last: it changes on every commit, and declaring it earlier would invalidate
+# every later layer (including the patched apt layer) and produce a new image for docs-only changes.
+ARG LUDARIUM_SOURCE_REVISION=local
+ARG LUDARIUM_RELEASE_VERSION=unversioned
+LABEL org.opencontainers.image.revision="${LUDARIUM_SOURCE_REVISION}"
+LABEL org.opencontainers.image.version="${LUDARIUM_RELEASE_VERSION}"

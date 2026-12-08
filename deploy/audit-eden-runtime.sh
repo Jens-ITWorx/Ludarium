@@ -14,7 +14,10 @@ for command in docker dockerd containerd gcc g++ make cmake git ssh curl cron cr
   command -v "$command" >/dev/null 2>&1 && fail "unused privileged/development command is present: $command"
 done
 
-for process in eden Xwayland nginx python3 selkies; do
+# Eden itself runs only while Ludarium has started a title (ADR 0095); the audit runs at rest.
+pgrep -x eden >/dev/null 2>&1 && fail "Eden runs between sessions; only a Ludarium-started title may run it"
+# labwc starts Xwayland only when a title opens a window, so at rest only its local socket exists.
+for process in nginx python3 selkies; do
   pgrep -f "$process" >/dev/null 2>&1 || fail "required process is not running: $process"
 done
 
@@ -39,9 +42,12 @@ if grep -RIEq '^[[:space:]]*map[[:space:]]' /etc/nginx /defaults 2>/dev/null; th
   fail "nginx map directives are forbidden in the isolated player"
 fi
 
-xwayland="$(pgrep -a -x Xwayland | head -1)"
-printf '%s' "$xwayland" | grep -Fq -- '-rootless' || fail "Xwayland is not rootless"
-printf '%s' "$xwayland" | grep -Eq -- '-listen[[:space:]]+tcp' && fail "Xwayland TCP listening is enabled"
+ss -xlH | grep -Eq '/tmp/\.X11-unix/X[0-9]+' || fail "no local X11 socket is listening for on-demand Xwayland"
+xwayland="$(pgrep -a -x Xwayland | head -1 || true)"
+if [ -n "$xwayland" ]; then
+  printf '%s' "$xwayland" | grep -Fq -- '-rootless' || fail "Xwayland is not rootless"
+  printf '%s' "$xwayland" | grep -Eq -- '-listen[[:space:]]+tcp' && fail "Xwayland TCP listening is enabled"
+fi
 ss -lnt | awk 'NR > 1 { print $4 }' | grep -Eq '(^|:):?60[0-9][0-9]$' && fail "an X11 TCP port is listening"
 
 if find /config -xdev -type f \( -iname '*.svg' -o -iname '*.dtd' \) -print -quit 2>/dev/null | grep -q .; then

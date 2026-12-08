@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { countOf, formatDateTime, formatNumber, uiLocale } from "../../i18n/format";
 import { api, apiBlob, apiDownload, apiUpload, bytes, platformName } from "../../api/client";
 import type {
   Artifact,
@@ -26,19 +27,24 @@ import type {
   NativeRemotePlayCapability,
   NativeRemotePlayerSession,
   TagSummary,
+  EmulatorOption,
+  EmulatorSettingsOverview,
+  EmulatorValues,
+  GameEmulatorSettings,
 } from "../../api/types";
 import type { Route } from "../../app/routes";
 import { href, openGameDetails } from "../../app/routes";
-import { Empty, Loading, Overlay } from "../../components/Overlay";
+import { Empty, LiveRegion, LoadFailure, Loading, Overlay, Skeleton } from "../../components/Overlay";
 import { PlatformVisual, platformPresentation } from "../../components/PlatformVisual";
 import { readLibraryDensity, readLibraryLayout, saveLibraryPreference } from "./libraryPreferences";
-import { NativeRemotePlayer } from "./NativeRemotePlayer";
+import { BrowserPlayer, NativeRemotePlayer } from "./players";
+import { EmulatorOptionFields } from "../settings/EmulatorSettings";
 import {
   describeState, endNativeSession, fetchNativeCapabilities, fetchNativeCapability,
   nativePlayerForReleases, playerStatus, startNativeSession,
 } from "../../api/nativePlayers";
-import { BrowserPlayer } from "./BrowserPlayer";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { sharedCollections, sharedRemotePlayers } from "../../api/sharedRequests";
 import { ArtworkPreview } from "../../components/ArtworkPreview";
 import { normalizeCoverPlatform, selectCoverPlatform } from "../../components/retailCover";
 /** A live native player session plus the affordances that session supports. */
@@ -91,9 +97,9 @@ function isGameRecord(value: unknown): value is Game {
 
 const tabs = [
   ["games", "Games", "Games"],
-  ["collections", "Collections", "Sets"],
+  ["collections", "Collections", "Collections"],
   ["platforms", "Platforms", "Platforms"],
-  ["windows", "Windows installers", "PC"],
+  ["windows", "Windows installers", "Windows"],
   ["files", "Files · Advanced", "Files"],
 ];
 const metadataFields = [
@@ -112,7 +118,7 @@ const metadataFields = [
 function metadataValue(field: (typeof metadataFields)[number][0], value: string) {
   if (field !== "releaseDate") return value;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(date);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(uiLocale(), { dateStyle: "long" }).format(date);
 }
 export function LibraryWorkspace({ route }: { route: Route }) {
   const section = ["games", "collections", "platforms", "windows", "files"].includes(
@@ -124,7 +130,6 @@ export function LibraryWorkspace({ route }: { route: Route }) {
     <>
       <header className={`page-heading ${section === "games" ? "library-games-heading" : ""}`}>
         <div>
-          <span className="page-kicker">Curated archive</span>
           <h1>Library</h1>
           <p>
             Browse your game collection first. Technical file details stay
@@ -147,9 +152,12 @@ export function LibraryWorkspace({ route }: { route: Route }) {
       </nav>
       {section === "games" ? (
         <Games
-          key={`games:${route.id ?? ""}:${route.filter ?? "all"}`}
+          // Not keyed on the open game: opening or closing details must not rebuild the shelf, or
+          // the card that opened them is gone by the time focus should return to it.
+          key={`games:${route.filter ?? "all"}:${route.playable ? "playable" : "any"}`}
           initialId={route.id}
           initialPlatform={route.filter}
+          initialPlayable={route.playable}
         />
       ) : section === "collections" ? (
         <Collections selectedId={route.id} />
@@ -173,6 +181,10 @@ function Collections({ selectedId }: { selectedId?: string }) {
   const [candidates, setCandidates] = useState<Game[]>([]);
   const [editor, setEditor] = useState<"create" | "edit" | null>(null);
   const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [gamesError, setGamesError] = useState("");
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const editorTrigger = useRef<HTMLElement | null>(null);
   const confirmation = useConfirm();
   const gameLoadGeneration = useRef(0);
   const coverPlatforms = useMemo(() => {
@@ -189,16 +201,28 @@ function Collections({ selectedId }: { selectedId?: string }) {
     ]));
   }, [games?.items, releases, selected?.rule?.platform]);
   const loadGames = async (collection: GameGroup, generation = ++gameLoadGeneration.current) => {
-    const page = await api<Page<Game>>(`/collections/${collection.id}/games?page=1&pageSize=100`);
-    const ids = page.items.map((game) => game.id).join(",");
-    const visibleReleases = ids ? await api<Release[]>(`/releases?ids=${ids}`).catch(() => []) : [];
-    if (gameLoadGeneration.current !== generation) return;
-    setReleases(visibleReleases);
-    setGames(page);
+    setGamesError("");
+    try {
+      const page = await api<Page<Game>>(`/collections/${collection.id}/games?page=1&pageSize=100`);
+      const ids = page.items.map((game) => game.id).join(",");
+      const visibleReleases = ids ? await api<Release[]>(`/releases?ids=${ids}`).catch(() => []) : [];
+      if (gameLoadGeneration.current !== generation) return;
+      setReleases(visibleReleases);
+      setGames(page);
+    } catch (error) {
+      if (gameLoadGeneration.current === generation) setGamesError(error instanceof Error ? error.message : "The games in this collection could not be loaded.");
+    }
   };
   const load = async (preferredId?: string) => {
     const generation = ++gameLoadGeneration.current;
-    const collections = await api<GameGroup[]>("/collections");
+    setLoadError("");
+    let collections: GameGroup[];
+    try {
+      collections = await api<GameGroup[]>("/collections");
+    } catch (error) {
+      if (gameLoadGeneration.current === generation) setLoadError(error instanceof Error ? error.message : "Collections could not be loaded.");
+      return;
+    }
     if (gameLoadGeneration.current !== generation) return;
     const ordered = [...collections].sort((left, right) => Number(right.pinned) - Number(left.pinned) || left.name.localeCompare(right.name));
     setItems(ordered);
@@ -210,7 +234,7 @@ function Collections({ selectedId }: { selectedId?: string }) {
   useEffect(() => {
     void load(selectedId);
     return () => { gameLoadGeneration.current += 1; };
-  }, [selectedId]);
+  }, [selectedId, reloadVersion]);
   useEffect(() => {
     if (!search.trim() || selected?.kind !== "Static") { setCandidates([]); return; }
     const controller = new AbortController();
@@ -257,42 +281,65 @@ function Collections({ selectedId }: { selectedId?: string }) {
     location.hash = href("Library", "collections");
     await load();
   }
+  const openEditor = (mode: "create" | "edit", source: HTMLElement) => {
+    editorTrigger.current = source;
+    setEditor(mode);
+  };
+  const editorDialog = editor && <CollectionEditor collection={editor === "edit" ? selected : null} onClose={() => setEditor(null)} onSave={saveCollection} returnFocus={editorTrigger.current} />;
+  if (loadError && !items) return <>
+    <LoadFailure title="Collections couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />
+  </>;
+  // One empty state for an empty workspace: an empty index beside an empty detail said the same
+  // thing twice, with two different calls to action.
+  if (items && items.length === 0) return <div className="collections-empty">
+    {confirmation.dialog}
+    <h2 className="visually-hidden">Collections</h2>
+    <Empty
+      title="No collections yet"
+      text="Collections group games without moving or changing any source file. Create a hand-picked set or a rule-based smart collection."
+      action={<button className="primary" onClick={(event) => openEditor("create", event.currentTarget)}>Create collection</button>}
+      visual="library"
+    />
+    <LiveRegion>{message && <p className="notice">{message}</p>}</LiveRegion>
+    {editorDialog}
+  </div>;
   return <div className="collections-workspace">
     {confirmation.dialog}
-    <aside className="collection-index">
-      <div className="section-heading compact-heading"><div><h2>Collections</h2><p>Curated sets and live rules.</p></div><button className="primary compact" onClick={() => setEditor("create")}>New</button></div>
-      {!items ? <Loading /> : items.length === 0 ? <Empty title="No collections yet" text="Create a hand-picked set or a rule-based smart collection." /> : items.map((collection) =>
+    <aside className="collection-index" aria-label="Collection list">
+      <div className="section-heading compact-heading"><div><h2>Collections</h2><p>Curated sets and live rules.</p></div><button className="primary compact" onClick={(event) => openEditor("create", event.currentTarget)}>New</button></div>
+      {!items ? <Skeleton variant="rows" count={4} label="Loading collections…" /> : items.map((collection) =>
         <button className={selected?.id === collection.id ? "active" : ""} key={collection.id} onClick={() => void openCollection(collection)}>
-          <span><b data-l10n="off">{collection.name}</b><small>{collection.kind} · {collection.gameCount.toLocaleString()} games</small></span>
+          <span><b data-l10n="off">{collection.name}</b><small>{`${collectionKindLabels[collection.kind] ?? collection.kind} · ${countOf(collection.gameCount, "game", "games")}`}</small></span>
           {collection.pinned && <em>Pinned</em>}
         </button>)}
     </aside>
-    <section className="collection-detail">
-      {!selected ? <Empty title="Build a collection" text="Collections group games without moving or changing any source file." action={<button className="primary" onClick={() => setEditor("create")}>Create collection</button>} /> : <>
-        <header><div><span className="eyebrow">{selected.kind} COLLECTION</span><h2 data-l10n="off">{selected.name}</h2><p data-l10n={selected.description ? "off" : undefined}>{selected.description || "No description yet."}</p></div><div className="inline-actions"><button onClick={() => setEditor("edit")}>Edit</button><button className="danger" onClick={() => void removeCollection()}>Delete</button></div></header>
+    <section className="collection-detail" aria-label="Collection details">
+      {!selected ? (!items ? <Skeleton variant="covers" count={6} label="Loading collection…" /> : null) : <>
+        <header><div><span className="eyebrow">{`${collectionKindLabels[selected.kind] ?? selected.kind} collection`}</span><h2 data-l10n="off">{selected.name}</h2><p data-l10n={selected.description ? "off" : undefined}>{selected.description || "No description yet."}</p></div><div className="inline-actions"><button onClick={(event) => openEditor("edit", event.currentTarget)}>Edit</button><button className="danger" onClick={() => void removeCollection()}>Delete</button></div></header>
         {selected.kind !== "Static" && <div className="collection-rule-summary"><b>Live rule</b><span>{[
           selected.rule?.query && `title contains “${selected.rule.query}”`, selected.rule?.platform && `platform ${platformName(selected.rule.platform)}`,
           selected.rule?.tags?.length && `tags ${selected.rule.tags.join(", ")}`, selected.rule?.status && `status ${selected.rule.status}`,
           selected.rule?.favorite != null && (selected.rule.favorite ? "favorites" : "not favorites")
         ].filter(Boolean).join(" · ") || "All games"}</span></div>}
         {selected.kind === "Static" && <div className="collection-add"><label className="field"><span>Add a game</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search your library" /></label>{candidates.length > 0 && <div className="collection-search-results">{candidates.map((game) => <button key={game.id} onClick={async () => { await api(`/collections/${selected.id}/games`, { method: "POST", body: JSON.stringify({ gameId: game.id }) }); setSearch(""); await load(selected.id); }}><span><b data-l10n="off">{game.title}</b><small>Add to <span data-l10n="off">{selected.name}</span></small></span><strong>+</strong></button>)}</div>}</div>}
-        {!games ? <Loading /> : games.items.length === 0 ? <Empty title="This collection is empty" text={selected.kind === "Static" ? "Search above to add the first game." : "No games currently satisfy this rule."} /> : <div className="collection-game-list">{games.items.map((game) => <article key={game.id}><a href={href("Library", "games", game.id)}><ArtworkPreview gameId={game.id} title={game.title} platform={coverPlatforms.get(game.id)} className="collection-cover" /><span><b data-l10n="off">{game.title}</b><small>Open game details</small></span></a>{selected.kind === "Static" && <button aria-label={`Remove ${game.title} from ${selected.name}`} onClick={async () => { await api(`/collections/${selected.id}/games/${game.id}`, { method: "DELETE" }); await load(selected.id); }}>Remove</button>}</article>)}</div>}
+        {gamesError && !games ? <LoadFailure title="This collection couldn’t be loaded" text={gamesError} onRetry={() => void loadGames(selected)} /> : !games ? <Skeleton variant="covers" count={6} label="Loading collection…" /> : games.items.length === 0 ? <Empty title="This collection is empty" text={selected.kind === "Static" ? "Search above to add the first game." : "No games currently satisfy this rule."} /> : <div className="collection-game-list">{games.items.map((game) => <article key={game.id}><a href={href("Library", "games", game.id)}><ArtworkPreview gameId={game.id} title={game.title} platform={coverPlatforms.get(game.id)} className="collection-cover" /><span><b data-l10n="off">{game.title}</b><small>Open game details</small></span></a>{selected.kind === "Static" && <button aria-label={`Remove ${game.title} from ${selected.name}`} onClick={async () => { await api(`/collections/${selected.id}/games/${game.id}`, { method: "DELETE" }); await load(selected.id); }}>Remove</button>}</article>)}</div>}
       </>}
-      {message && <p className="notice" role="status">{message}</p>}
+      <LiveRegion>{message && <p className="notice">{message}</p>}</LiveRegion>
     </section>
-    {editor && <CollectionEditor collection={editor === "edit" ? selected : null} onClose={() => setEditor(null)} onSave={saveCollection} />}
+    {editorDialog}
   </div>;
 }
+const collectionKindLabels: Record<string, string> = { Static: "Hand-picked", Smart: "Smart rule", Virtual: "Virtual view" };
 
-function CollectionEditor({ collection, onClose, onSave }: { collection: GameGroup | null; onClose: () => void; onSave: (input: { name: string; description: string | null; kind: GameGroup["kind"]; rule: CollectionRule | null; pinned: boolean }) => Promise<void> }) {
+function CollectionEditor({ collection, onClose, onSave, returnFocus }: { collection: GameGroup | null; onClose: () => void; onSave: (input: { name: string; description: string | null; kind: GameGroup["kind"]; rule: CollectionRule | null; pinned: boolean }) => Promise<void>; returnFocus: HTMLElement | null }) {
   const [form, setForm] = useState({ name: collection?.name ?? "", description: collection?.description ?? "", kind: collection?.kind ?? "Static" as GameGroup["kind"], pinned: collection?.pinned ?? false, query: collection?.rule?.query ?? "", platform: collection?.rule?.platform ?? "", tags: collection?.rule?.tags?.join(", ") ?? "", status: collection?.rule?.status ?? "" });
   const [busy, setBusy] = useState(false);
-  return <Overlay kind="dialog" title={collection ? "Edit collection" : "New collection"} onClose={onClose} returnFocus={null}>
+  return <Overlay kind="dialog" title={collection ? "Edit collection" : "New collection"} onClose={onClose} returnFocus={returnFocus}>
     <form className="focused-form" onSubmit={async (event) => { event.preventDefault(); setBusy(true); try { await onSave({ name: form.name, description: form.description || null, kind: form.kind, pinned: form.pinned, rule: form.kind === "Static" ? null : { query: form.query || null, platform: form.platform || null, tags: form.tags.split(",").map((tag) => tag.trim()).filter(Boolean), status: form.status as GameUserState["status"] || null } }); } finally { setBusy(false); } }}>
       <label className="field"><span>Name</span><input autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
       <label className="field"><span>Description</span><textarea rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
       <label className="field"><span>Collection type</span><select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value as GameGroup["kind"] })}><option value="Static">Hand-picked</option><option value="Smart">Smart rule</option><option value="Virtual">Virtual view</option></select></label>
-      {form.kind !== "Static" && <div className="rule-editor"><label className="field"><span>Title contains</span><input value={form.query} onChange={(event) => setForm({ ...form, query: event.target.value })} /></label><label className="field"><span>Platform id</span><input value={form.platform} onChange={(event) => setForm({ ...form, platform: event.target.value })} placeholder="snes" /></label><label className="field"><span>Tags (comma separated)</span><input value={form.tags} onChange={(event) => setForm({ ...form, tags: event.target.value })} /></label><label className="field"><span>Play status</span><select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option value="">Any</option>{["Backlog", "Playing", "Paused", "Completed", "Abandoned"].map((status) => <option key={status}>{status}</option>)}</select></label></div>}
+      {form.kind !== "Static" && <div className="rule-editor"><label className="field"><span>Title contains</span><input value={form.query} onChange={(event) => setForm({ ...form, query: event.target.value })} /></label><label className="field"><span>Platform</span><input value={form.platform} onChange={(event) => setForm({ ...form, platform: event.target.value })} placeholder="snes" aria-describedby="collection-platform-hint" /><small id="collection-platform-hint">Platform id, for example snes or psvita</small></label><label className="field"><span>Tags (comma separated)</span><input value={form.tags} onChange={(event) => setForm({ ...form, tags: event.target.value })} /></label><label className="field"><span>Play status</span><select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option value="">Any</option>{["Backlog", "Playing", "Paused", "Completed", "Abandoned"].map((status) => <option key={status}>{status}</option>)}</select></label></div>}
       <label className="choice"><input type="checkbox" checked={form.pinned} onChange={(event) => setForm({ ...form, pinned: event.target.checked })} /><span><b>Pin in Collections</b><small>Keep this set at the top of the Collections workspace.</small></span></label>
       <div className="dialog-actions"><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save collection"}</button></div>
     </form>
@@ -301,7 +348,9 @@ function CollectionEditor({ collection, onClose, onSave }: { collection: GameGro
 function Games({
   initialId,
   initialPlatform,
+  initialPlayable = false,
 }: {
+  initialPlayable?: boolean;
   initialId?: string;
   initialPlatform?: string;
 }) {
@@ -327,17 +376,31 @@ function Games({
   const [collectionId, setCollectionId] = useState("all");
   const [tag, setTag] = useState("all");
   const [minimumRating, setMinimumRating] = useState("0");
-  const [playableOnly, setPlayableOnly] = useState(false);
+  const [playableOnly, setPlayableOnly] = useState(initialPlayable);
   const [collections, setCollections] = useState<GameGroup[]>([]);
   const [tags, setTags] = useState<TagSummary[]>([]);
   // Tagging, collecting and setting a status could only ever be done one game at a time.
   const [selection, setSelection] = useState<Set<string>>(new Set());
+  // A touch screen has no hover to reveal the selection boxes, so selecting is a mode there.
+  const [selecting, setSelecting] = useState(false);
   const [bulkBusy, setBulkBusy] = useState("");
   const [bulkMessage, setBulkMessage] = useState("");
   const [bulkTag, setBulkTag] = useState("");
   const [layout, setLayout] = useState(readLibraryLayout);
   const [density, setDensity] = useState(readLibraryDensity);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterTrigger = useRef<HTMLButtonElement>(null);
+  // The phone filter panel closes on Escape like every other transient surface, and hands focus back.
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setFiltersOpen(false);
+      filterTrigger.current?.focus();
+    };
+    addEventListener("keydown", close);
+    return () => removeEventListener("keydown", close);
+  }, [filtersOpen]);
   const [page, setPage] = useState(1);
   const [loadingGames, setLoadingGames] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -364,6 +427,9 @@ function Games({
       return;
     }
     const controller = new AbortController();
+    // A card opened these details only if it is that game's card; a search result or a deep link
+    // has no trigger on this page, and focus then returns to the game's card or the heading.
+    if (trigger.current?.closest("[data-game-id]")?.getAttribute("data-game-id") !== initialId) trigger.current = null;
     setDeepLinkState("loading");
     setDeepLinkMessage("");
     api<unknown>(`/games/${initialId}`, { signal: controller.signal })
@@ -474,7 +540,7 @@ function Games({
   useEffect(() => {
     const controller = new AbortController();
     void Promise.allSettled([
-      api<GameGroup[]>("/collections", { signal: controller.signal }),
+      sharedCollections(),
       api<TagSummary[]>("/tags", { signal: controller.signal }),
       api<Page<Game>>("/games?page=1&pageSize=1", { signal: controller.signal }),
       Promise.resolve().then(() => api<PlayabilitySummary>("/system/playability", { signal: controller.signal })),
@@ -603,9 +669,13 @@ function Games({
       setLaunchingId(null);
     }
   }
-  async function launchNativeGame(game: Game, source: HTMLElement) {
-    const capability = nativeCapabilities.get(game.id);
-    const player = nativePlayerForReleases((releasesByGame.get(game.id) ?? []).map((release) => release.platform));
+  /**
+   * The details drawer passes what it already resolved for the game. A game opened by link or from Home
+   * is usually not on the shelf behind the drawer, so the shelf's releases and capabilities miss it.
+   */
+  async function launchNativeGame(game: Game, source: HTMLElement, known?: NativeLaunchContext) {
+    const capability = known?.capability ?? nativeCapabilities.get(game.id);
+    const player = known?.player ?? nativePlayerForReleases((releasesByGame.get(game.id) ?? []).map((release) => release.platform));
     const key = capability?.player ?? player?.key;
     if (!key) {
       setLaunchMessage("Ludarium could not resolve an isolated player for this game.");
@@ -637,6 +707,16 @@ function Games({
     setNativeSession(null);
     trigger.current?.focus();
   }
+  /** Where focus goes when the drawer closes and its trigger is gone: the game's card, else the heading. */
+  function restoreFocusAfterDetails(gameId: string) {
+    const card = document.querySelector<HTMLElement>(`.game-tile[data-game-id="${CSS.escape(gameId)}"] .game-card`);
+    if (card) { card.focus(); return; }
+    const heading = document.querySelector<HTMLElement>("#content h1, main h1");
+    if (heading) {
+      if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
   function closeGameDetails() {
     setSelected(null);
     setLaunchedSession(null);
@@ -655,12 +735,12 @@ function Games({
         <nav className="library-platform-rail" aria-label="Browse games by platform">
           <a className={platform === "all" ? "active" : ""} aria-current={platform === "all" ? "page" : undefined} href={href("Library", "games")}>
             <span className="platform-rail-all">ALL</span>
-            <span><b>All games</b><small>{`${(catalogTotal ?? platforms.reduce((total, item) => total + item.games, 0)).toLocaleString()} titles`}</small></span>
+            <span><b>All games</b><small>{`${formatNumber(catalogTotal ?? platforms.reduce((total, item) => total + item.games, 0))} titles`}</small></span>
           </a>
           {platforms.map((item) => (
             <a className={platform === item.platform ? "active" : ""} aria-current={platform === item.platform ? "page" : undefined} href={`${href("Library", "games")}&platform=${encodeURIComponent(item.platform)}`} key={item.platform}>
               <PlatformVisual platform={item.platform} compact />
-              <span><b>{platformName(item.platform)}</b><small>{item.games.toLocaleString()} games</small></span>
+              <span><b>{platformName(item.platform)}</b><small>{formatNumber(item.games)} games</small></span>
             </a>
           ))}
           <a className="platform-rail-overview" href={href("Library", "platforms")}>
@@ -668,7 +748,18 @@ function Games({
           </a>
         </nav>
       )}
-      <button className="mobile-filter-trigger secondary" aria-expanded={filtersOpen} aria-controls="library-filters" onClick={() => setFiltersOpen((value) => !value)}>
+      {platform !== "all" && (() => {
+        // A platform's shelf opens with the hardware it belongs to, as a game library app does.
+        const summary = platforms.find((item) => item.platform === platform);
+        return <section className="platform-hero" aria-label={`${platformName(platform)} in your library`}>
+          <PlatformVisual platform={platform} compact />
+          <div>
+            <h2>{platformName(platform)}</h2>
+            {summary && <p>{`${formatNumber(summary.games)} ${summary.games === 1 ? "game" : "games"} · ${bytes(summary.bytes)} on disk`}</p>}
+          </div>
+        </section>;
+      })()}
+      <button ref={filterTrigger} className="mobile-filter-trigger secondary" aria-expanded={filtersOpen} aria-controls="library-filters" onClick={() => setFiltersOpen((value) => !value)}>
         {filtersOpen ? "Close filters" : "Filters & view"}
       </button>
       <div id="library-filters" className={`collection-toolbar ${filtersOpen ? "mobile-open" : ""}`} aria-label="Library filters and actions">
@@ -776,6 +867,10 @@ function Games({
           <div>
             <button disabled={enriching} onClick={() => void enrichArtwork()}>{enriching ? "Finding covers…" : "Find covers"}</button>
             <button onClick={(e) => { trigger.current = e.currentTarget; setCreate(true); }}>Add game</button>
+            <button aria-pressed={selecting} onClick={() => {
+              if (selecting) { setSelection(new Set()); setBulkMessage(""); }
+              setSelecting(!selecting);
+            }}>{selecting ? "Stop selecting" : "Select games"}</button>
           </div>
         </details>
       </div>
@@ -846,27 +941,30 @@ function Games({
           </button>
         </div>
       )}
-      {bulkMessage && <p className="artwork-sync-status" role="status">{bulkMessage}</p>}
-      {artworkStatus && <p className="artwork-sync-status" role="status">{artworkStatus}</p>}
+      <LiveRegion>
+        {bulkMessage && <p className="artwork-sync-status">{bulkMessage}</p>}
+        {artworkStatus && <p className="artwork-sync-status">{artworkStatus}</p>}
+      </LiveRegion>
       {deepLinkState === "loading" && <div className="library-load-notice" role="status"><span><strong>Opening game details…</strong> Loading the exact catalog record.</span></div>}
       {deepLinkState === "error" && <div className="library-load-notice error" role="alert"><span><strong>Game details could not be opened.</strong> {deepLinkMessage}</span><a className="button secondary compact" href={href("Library", "games")}>Return to Library</a></div>}
       {capabilityWarning && <div className="library-load-notice" role="status"><span><strong>Play status is temporarily incomplete.</strong> {capabilityWarning}</span><button className="secondary compact" onClick={() => setReloadVersion((value) => value + 1)}>Check again</button></div>}
+      <LiveRegion className="visually-hidden" message={loadingGames ? "" : data ? (data.total ? `${countOf(data.total, "game", "games")} found` : "No games match") : ""} />
       {data && !loadingGames && data.total > 0 && (
-        <div className="library-results-summary" aria-live="polite">
+        <div className="library-results-summary">
           <span>
-            <strong>{data.total.toLocaleString()}</strong>{" "}
+            <strong>{formatNumber(data.total)}</strong>{" "}
             {data.total === 1 ? "game" : "games"}
             {platform !== "all" ? ` on ${platformName(platform)}` : filtersActive ? " match your filters" : " across all platforms"}
           </span>
-          <small><span className="library-playable-count"><i aria-hidden="true" />{playabilitySummary ? `${playabilitySummary.ready.toLocaleString()} of ${playabilitySummary.supported.toLocaleString()} supported games have a playable copy · ${pagePlayableCount} runtime-ready on this page` : `${pagePlayableCount} ready to play on this page`}</span>{`Page ${page} of ${Math.max(1, Math.ceil(data.total / data.pageSize))}`}</small>
+          <small><span className="library-playable-count"><i aria-hidden="true" />{playabilitySummary ? `${formatNumber(playabilitySummary.ready)} of ${formatNumber(playabilitySummary.supported)} supported games have a playable copy · ${pagePlayableCount} runtime-ready on this page` : `${pagePlayableCount} ready to play on this page`}</span>{`Page ${page} of ${Math.max(1, Math.ceil(data.total / data.pageSize))}`}</small>
         </div>
       )}
       {loadingGames ? (
-        <Loading />
+        <Skeleton variant="covers" count={layout === "list" ? 6 : 12} label="Loading games…" />
       ) : loadError && !data ? (
-        <Empty title="The library is temporarily unavailable" text={loadError} action={<button className="primary" onClick={() => setReloadVersion((value) => value + 1)}>Try again</button>} />
+        <LoadFailure title="The library is temporarily unavailable" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />
       ) : !data ? (
-        <Loading />
+        <Skeleton variant="covers" count={12} label="Loading games…" />
       ) : !data.total ? (
         <Empty
           title={filtersActive ? "No games match these filters" : "No games yet"}
@@ -894,7 +992,7 @@ function Games({
           text="Choose another platform or clear the search to see the collection."
         />
       ) : (
-        <div className={`game-browser ${layout} density-${density}`}>
+        <div className={`game-browser ${layout} density-${density} ${selecting || selection.size > 0 ? "is-selecting" : ""}`}>
           {games.map((game) => <GameTile
             key={game.id}
             game={game}
@@ -927,7 +1025,7 @@ function Games({
           initialPlaySession={launchedSession?.gameId === selected.id ? launchedSession : null}
           initialPlayMessage={launchMessage}
           nativeLaunching={launchingId === selected.id}
-          onNativePlay={(source) => void launchNativeGame(selected, source)}
+          onNativePlay={(source, known) => void launchNativeGame(selected, source, known)}
           onClose={closeGameDetails}
           onDeleted={async () => {
             setSelected(null);
@@ -935,15 +1033,16 @@ function Games({
             location.hash = href("Library", "games");
           }}
           returnFocus={trigger.current}
+          onFocusLost={() => restoreFocusAfterDetails(selected.id)}
         />
       )}{" "}
-      {nativeSession && <NativeRemotePlayer
+      {nativeSession && <Suspense fallback={<Loading />}><NativeRemotePlayer
         game={nativeSession.game}
         session={nativeSession.session}
         savestates={nativeSession.savestates}
         vaultBacked={nativeSession.vaultBacked}
         onExit={() => void exitNativePlayer()}
-      />}{" "}
+      /></Suspense>}{" "}
       {create && (
         <CreateGame
           onClose={() => setCreate(false)}
@@ -954,6 +1053,11 @@ function Games({
     </>
   );
 }
+type NativeLaunchContext = {
+  player?: ReturnType<typeof nativePlayerForReleases>;
+  capability?: NativeRemotePlayCapability;
+};
+
 function GameTile({ game, releases, coverPlatform, capability, nativeCapability, launching, selected, onOpen, onBrowserPlay, onNativePlay, onToggleSelected }: {
   game: Game;
   releases: Release[];
@@ -973,8 +1077,8 @@ function GameTile({ game, releases, coverPlatform, capability, nativeCapability,
   const nativePlayable = Boolean(nativePlayer && nativeCapability?.available);
   const browserPlayable = Boolean(capability?.available);
   const playable = browserPlayable || nativePlayable;
-  return <article className={`game-tile ${playable ? "is-playable" : ""} ${selected ? "is-selected" : ""}`}>
-    <label className="game-select">
+  return <article className={`game-tile ${playable ? "is-playable" : ""} ${selected ? "is-selected" : ""}`} data-game-id={game.id}>
+    <label className="game-select" title={`Select ${game.title}`}>
       <input type="checkbox" checked={selected} onChange={onToggleSelected} />
       <span className="visually-hidden">{`Select ${game.title}`}</span>
     </label>
@@ -1029,6 +1133,7 @@ function Cover({ gameId, title, platform, candidateId }: { gameId: string; title
   }, []);
   useEffect(() => {
     if (!visible) return;
+    setArtwork(null);
     setArtworkLoading(true);
     setArtworkAttempted(false);
     const controller = new AbortController();
@@ -1063,7 +1168,7 @@ function Cover({ gameId, title, platform, candidateId }: { gameId: string; title
       style={{ "--cover-hue": hue } as React.CSSProperties}
     >
       {artwork && <span className="cover-art-backdrop" aria-hidden="true" style={{ backgroundImage: `url(${artwork})` }} />}
-      {artwork && <img src={artwork} alt="" />}
+      {artwork && <img src={artwork} alt="" onError={() => setArtwork((current) => current === artwork ? null : current)} />}
       {!artwork && artworkAttempted && <span className="cover-placeholder" aria-hidden="true">
         <i><b>{monogram || "L"}</b></i>
         <span><small>{coverPlatform ? platformName(coverPlatform) : "Archive record"}</small><strong data-l10n="off">{title}</strong></span>
@@ -1101,16 +1206,18 @@ function GameDrawer({
   onClose,
   onDeleted,
   returnFocus,
+  onFocusLost,
 }: {
   game: Game;
   selectedPlatform?: string;
   initialPlaySession?: BrowserPlaySession | null;
   initialPlayMessage?: string;
   nativeLaunching: boolean;
-  onNativePlay: (source: HTMLElement) => void;
+  onNativePlay: (source: HTMLElement, known: NativeLaunchContext) => void;
   onClose: () => void;
   onDeleted: () => Promise<void>;
   returnFocus: HTMLElement | null;
+  onFocusLost?: () => void;
 }) {
   const confirmation = useConfirm();
   const [releases, setReleases] = useState<Release[]>([]);
@@ -1129,11 +1236,16 @@ function GameDrawer({
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayers | null>(null);
   const [playSession, setPlaySession] = useState<BrowserPlaySession | null>(initialPlaySession ?? null);
   const [playMessage, setPlayMessage] = useState(initialPlayMessage ?? "");
+  // A native launch fails in the workspace while this drawer is already open; without this its
+  // reason never reached the screen and the Play button seemed to do nothing.
+  useEffect(() => { if (initialPlayMessage) setPlayMessage(initialPlayMessage); }, [initialPlayMessage]);
   const [playStarting, setPlayStarting] = useState(false);
   const [artworkVersion, setArtworkVersion] = useState(0);
   const [artworkMessage, setArtworkMessage] = useState("");
   const [detailsLoading, setDetailsLoading] = useState(true);
   const [detailFailures, setDetailFailures] = useState(0);
+  const [artworkFailures, setArtworkFailures] = useState(0);
+  const [releasesLoadedFor, setReleasesLoadedFor] = useState<string | null>(null);
   const [detailReloadVersion, setDetailReloadVersion] = useState(0);
   const [detailTab, setDetailTab] = useState("overview");
   const detailTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -1166,34 +1278,54 @@ function GameDrawer({
   const [deleteMessage, setDeleteMessage] = useState("");
   const artworkInput = useRef<HTMLInputElement>(null);
   const artworkPlatform = selectedPlatform ?? releases[0]?.platform ?? undefined;
+  // Artwork is chosen per platform, and the platform comes from the releases. Waiting for them
+  // means the artwork is asked for once, with its platform, instead of once without and once with —
+  // which used to send every other detail request twice as well.
+  const artworkReady = selectedPlatform !== undefined || releasesLoadedFor === game.id;
   useEffect(() => {
     const controller = new AbortController();
     setDetailsLoading(true);
     setDetailFailures(0);
+    setReleasesLoadedFor(null);
     const guarded = <T,>(request: Promise<T>, apply: (value: T) => void) => request.then((value) => {
       if (!controller.signal.aborted) apply(value);
     });
     void Promise.allSettled([
-      guarded(api<Release[]>(`/releases?gameId=${game.id}`, { signal: controller.signal }), setReleases),
+      guarded(api<Release[]>(`/releases?gameId=${game.id}`, { signal: controller.signal }), setReleases)
+        .finally(() => { if (!controller.signal.aborted) setReleasesLoadedFor(game.id); }),
       guarded(api<Claim[]>(`/games/${game.id}/claims`, { signal: controller.signal }), setClaims),
-      guarded(api<ArtworkInfo>(`/games/${game.id}/artwork-info${artworkPlatform ? `?platform=${encodeURIComponent(artworkPlatform)}` : ""}`, { signal: controller.signal }), setArtworkInfo),
-      guarded(api<GameArtwork[]>(`/games/${game.id}/artwork-candidates${artworkPlatform ? `?platform=${encodeURIComponent(artworkPlatform)}` : ""}`, { signal: controller.signal }), setArtworkCandidates),
       guarded(api<GameTag[]>(`/games/${game.id}/tags`, { signal: controller.signal }), setTags),
       guarded(api<GameUserState>(`/games/${game.id}/state`, { signal: controller.signal }), setUserState),
-      guarded(api<GameGroup[]>("/collections", { signal: controller.signal }), setCollections),
+      // Shared for the session: neither list depends on the game being shown.
+      guarded(sharedCollections(), setCollections),
       guarded(api<GameRelation[]>(`/games/${game.id}/relations`, { signal: controller.signal }), setRelations),
       guarded(api<GameMedia[]>(`/games/${game.id}/media`, { signal: controller.signal }), setMedia),
       guarded(api<GameAchievementProgress | undefined>(`/games/${game.id}/achievements`, { signal: controller.signal }), (value) => setAchievements(value ?? null)),
       guarded(api<GameDataItem[]>(`/games/${game.id}/data`, { signal: controller.signal }), setGameData),
       guarded(api<BrowserPlayCapability>(`/games/${game.id}/play-capability`, { signal: controller.signal }), setPlayCapability),
-      guarded(api<RemotePlayers>("/system/remote-players", { signal: controller.signal }), setRemotePlayers),
+      guarded(sharedRemotePlayers(), setRemotePlayers),
     ]).then((results) => {
       if (controller.signal.aborted) return;
       setDetailFailures(results.filter((result) => result.status === "rejected").length);
       setDetailsLoading(false);
     });
     return () => controller.abort();
-  }, [artworkPlatform, game.id, detailReloadVersion]);
+  }, [game.id, detailReloadVersion]);
+  useEffect(() => {
+    if (!artworkReady) return;
+    const controller = new AbortController();
+    const query = artworkPlatform ? `?platform=${encodeURIComponent(artworkPlatform)}` : "";
+    setArtworkFailures(0);
+    void Promise.allSettled([
+      api<ArtworkInfo>(`/games/${game.id}/artwork-info${query}`, { signal: controller.signal })
+        .then((value) => { if (!controller.signal.aborted) setArtworkInfo(value); }),
+      api<GameArtwork[]>(`/games/${game.id}/artwork-candidates${query}`, { signal: controller.signal })
+        .then((value) => { if (!controller.signal.aborted) setArtworkCandidates(value); }),
+    ]).then((results) => {
+      if (!controller.signal.aborted) setArtworkFailures(results.filter((result) => result.status === "rejected").length);
+    });
+    return () => controller.abort();
+  }, [artworkReady, artworkPlatform, game.id, detailReloadVersion]);
   // The owning player follows from the releases, so the capability is asked for once they are known.
   useEffect(() => {
     const player = nativePlayerForReleases(releases.map((release) => release.platform));
@@ -1204,6 +1336,7 @@ function GameDrawer({
       .catch(() => { if (!controller.signal.aborted) setNativeCapability(null); });
     return () => controller.abort();
   }, [game.id, releases]);
+  const failedSections = detailFailures + artworkFailures;
   const metadata = new Map<string, Claim>();
   for (const claim of [...claims].sort((a, b) => Number(b.manualLock) - Number(a.manualLock) || b.createdAt.localeCompare(a.createdAt)))
     if (!metadata.has(claim.field)) metadata.set(claim.field, claim);
@@ -1214,6 +1347,10 @@ function GameDrawer({
   const nativePlayer = nativePlayerForReleases(releases.map((release) => release.platform));
   const nativeReady = Boolean(nativePlayer && nativeCapability?.available);
   const playReady = Boolean(playCapability?.available || nativeReady);
+  // Why a blocked game cannot start, in words, as the panel's heading rather than a label squeezed
+  // in beside the "Why can't this start?" action.
+  const fileMissing = releases.length > 0 && !playReady && (nativePlayer ? nativeCapability?.state : playCapability?.state) === "MissingRom";
+  const blockedReason = playReady ? "" : describeState(nativePlayer ? nativeCapability?.state : playCapability?.state);
   function beginMetadataEdit() {
     setMetadataDraft(Object.fromEntries(metadataFields.map(([field]) => [field, metadata.get(field)?.value ?? ""])));
     setMetadataMessage("");
@@ -1316,9 +1453,9 @@ function GameDrawer({
     }
   }
   return (
-    <Overlay title={game.title} localizeTitle={false} onClose={onClose} returnFocus={returnFocus}>
+    <Overlay title={game.title} localizeTitle={false} onClose={onClose} returnFocus={returnFocus} onFocusLost={onFocusLost}>
       {confirmation.dialog}
-      {playSession && <BrowserPlayer game={game} session={playSession} onExit={() => void exitBrowserPlay()} />}
+      {playSession && <Suspense fallback={<Loading />}><BrowserPlayer game={game} session={playSession} onExit={() => void exitBrowserPlay()} /></Suspense>}
       <div className="detail-lead">
         <Cover
           key={artworkVersion}
@@ -1337,7 +1474,7 @@ function GameDrawer({
               <span className="play-panel-kicker"><i aria-hidden="true" />{playReady ? "Ready to play" : "Play status"}</span>
               <strong>{nativeReady
                 ? `Open with ${(nativePlayer && playerStatus(remotePlayers, nativePlayer.key)?.emulator) ?? nativeCapability?.emulator ?? nativePlayer?.emulator}`
-                : playCapability?.available ? `Play with ${playCapability.emulator}` : "No playable copy available"}</strong>
+                : playCapability?.available ? `Play with ${playCapability.emulator}` : blockedReason || "No playable copy available"}</strong>
               <small>{nativeReady
                 ? nativeCapability?.message
                 : playCapability?.available
@@ -1349,8 +1486,7 @@ function GameDrawer({
               {playCapability?.available && !playSession && <button className="primary play-button" disabled={playStarting} onClick={() => void startBrowserPlay()}>
                 <span aria-hidden="true">▶</span>{playStarting ? "Starting…" : "Play now"}
               </button>}
-              {nativeReady && <button className="primary play-button" disabled={nativeLaunching} onClick={(event) => onNativePlay(event.currentTarget)}><span aria-hidden="true">▶</span>{nativeLaunching ? "Connecting…" : `Play in ${nativePlayer?.emulator}`}</button>}
-              {!playReady && (nativePlayer ? nativeCapability : playCapability) && <span className="play-capability">{describeState(nativePlayer ? nativeCapability?.state : playCapability?.state)}</span>}
+              {nativeReady && <button className="primary play-button" disabled={nativeLaunching} onClick={(event) => onNativePlay(event.currentTarget, { player: nativePlayer, capability: nativeCapability ?? undefined })}><span aria-hidden="true">▶</span>{nativeLaunching ? "Connecting…" : `Play in ${nativePlayer?.emulator}`}</button>}
               {/* The workspace that explains and repairs this was only reachable from Settings. */}
               {!playReady && !detailsLoading && <a className="button secondary compact" href={href("Settings", "repair")}>
                 Why can’t this start?
@@ -1364,13 +1500,13 @@ function GameDrawer({
               : "Native in-game saves persist in app-owned storage."}{nativeCapability?.automaticRestore
               ? " Captures are stored as immutable vault revisions you can restore."
               : ""}</small>}
-            {playMessage && <small className="play-panel-message" role="status">{playMessage}</small>}
+            <LiveRegion>{playMessage && <small className="play-panel-message">{playMessage}</small>}</LiveRegion>
           </section>}
           {!detailsLoading && <div className="archive-proof-strip" aria-label="Archive evidence summary">
-            <span><small>Record origin</small><b>{game.origin === "Scan" ? "Scan-derived" : "Manually curated"}</b></span>
-            <span><small>Stored evidence</small><b>{releases.length} {releases.length === 1 ? "version" : "versions"}</b></span>
-            <span><small>Platform</small><b>{releases[0]?.platform ? platformName(releases[0].platform) : "Unresolved"}</b></span>
-            <span><small>Launch decision</small><b>{playReady ? "Qualified" : "Fail-closed"}</b></span>
+            <span><small>Added by</small><b>{game.origin === "Scan" ? "Library scan" : "You"}</b></span>
+            <span><small>Versions</small><b>{fileMissing ? `${countOf(releases.length, "version", "versions")} · file missing` : countOf(releases.length, "stored copy", "stored copies")}</b></span>
+            <span><small>Platform</small><b>{releases[0]?.platform ? platformName(releases[0].platform) : "Not identified yet"}</b></span>
+            <span className={playReady ? "ready" : "blocked"}><small>Playback</small><b>{playReady ? "Ready" : "Not available"}</b></span>
           </div>}
           <div className="artwork-actions">
             <span className="artwork-source">
@@ -1409,13 +1545,15 @@ function GameDrawer({
             {game.origin === "Manual" && <button className="danger compact" disabled={deletingGame} onClick={() => void deleteGame()}>
               {deletingGame ? "Deleting…" : "Delete game"}
             </button>}
-            {artworkMessage && <small role="status">{artworkMessage}</small>}
-            {wishlistMessage && <small role="status">{wishlistMessage}</small>}
-            {deleteMessage && <small role="status">{deleteMessage}</small>}
+            <LiveRegion>
+              {artworkMessage && <small>{artworkMessage}</small>}
+              {wishlistMessage && <small>{wishlistMessage}</small>}
+              {deleteMessage && <small>{deleteMessage}</small>}
+            </LiveRegion>
           </div>
         </div>
       </div>
-      {detailFailures > 0 && <div className="detail-load-notice" role="status"><span><strong>Some details couldn’t be loaded.</strong> The available information remains usable; {detailFailures} {detailFailures === 1 ? "section is" : "sections are"} temporarily unavailable.</span><button className="secondary compact" onClick={() => setDetailReloadVersion((value) => value + 1)}>Retry details</button></div>}
+      {failedSections > 0 && <div className="detail-load-notice" role="status"><span><strong>Some details couldn’t be loaded.</strong> The available information remains usable; {failedSections} {failedSections === 1 ? "section is" : "sections are"} temporarily unavailable.</span><button className="secondary compact" onClick={() => setDetailReloadVersion((value) => value + 1)}>Retry details</button></div>}
       {/* One tablist with one selected tab. Two tablists sharing a selection left the primary group
           with nothing selected whenever an advanced tab was open, which is not a valid tab set. */}
       <div className="detail-tab-bar">
@@ -1464,13 +1602,14 @@ function GameDrawer({
           </label>)}
           <div className="dialog-actions"><button type="button" onClick={() => setEditingMetadata(false)}>Cancel</button><button className="primary" type="submit">Save changes</button></div>
         </form> : metadataFields.map(([field, label]) => metadata.get(field) ? (
-          <div className="detail-row" key={field}><span><b>{label}</b><small>{metadataValue(field, metadata.get(field)!.value)}</small></span>{metadata.get(field)!.manualLock && <em>Manual lock</em>}</div>
+          <div className={field === "description" ? "detail-row detail-description" : "detail-row"} key={field}><span><b>{label}</b><small>{metadataValue(field, metadata.get(field)!.value)}</small></span>{metadata.get(field)!.manualLock && <em>Manual lock</em>}</div>
         ) : null)}
         {!editingMetadata && !claims.some((claim) => claim.field !== "title") && <p>Rich metadata has not been cached yet. File and release information remains fully available offline.</p>}
         {metadataMessage && <p className="inline-status" role="status">{metadataMessage}</p>}
       </DetailSection>}
       {detailTab === "library" && userState && <LibraryStatePanel game={game} state={userState} setState={setUserState} tags={tags} setTags={setTags} collections={collections} />}
       {detailTab === "data" && <GameDataPanel game={game} items={gameData} setItems={setGameData} />}
+      {detailTab === "data" && <GameEmulatorPanel gameId={game.id} />}
       {detailTab === "releases" && <DetailSection title="Releases and versions">
         <div className="section-actions">
           {!releaseEditor && <button className="secondary compact" onClick={() => { setReleaseMessage(""); setReleaseEditor("new"); }}>Add release</button>}
@@ -1608,6 +1747,51 @@ function LibraryStatePanel({ game, state, setState, tags, setTags, collections }
   </>;
 }
 
+/** Hidden for a game without a browser ROM or with a dedicated player: there is nothing to set. */
+function GameEmulatorPanel({ gameId }: { gameId: string }) {
+  const [settings, setSettings] = useState<GameEmulatorSettings | null>(null);
+  const [options, setOptions] = useState<EmulatorOption[]>([]);
+  const [values, setValues] = useState<EmulatorValues>({});
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.all([
+      api<GameEmulatorSettings>(`/games/${gameId}/emulator-settings`, { signal: controller.signal }),
+      api<EmulatorSettingsOverview>("/emulator-settings", { signal: controller.signal }),
+    ]).then(([next, overview]) => { setSettings(next); setValues(next.values); setOptions(overview.options); })
+      .catch(() => { if (!controller.signal.aborted) setSettings(null); });
+    return () => controller.abort();
+  }, [gameId]);
+  if (!settings?.configurable) return null;
+  const changed = JSON.stringify(values) !== JSON.stringify(settings.values);
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setMessage("");
+    try {
+      const saved = await api<GameEmulatorSettings>(`/games/${gameId}/emulator-settings`, {
+        method: "PUT", body: JSON.stringify({ values, expectedVersion: settings!.version }),
+      });
+      setSettings(saved);
+      setValues(saved.values);
+      setMessage("Saved. It applies the next time this game starts.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "The settings could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <DetailSection title="Emulator settings">
+    <p>Only what differs from the {platformName(settings.platform ?? "")} defaults in Settings.</p>
+    <form onSubmit={(event) => void save(event)}>
+      <EmulatorOptionFields options={options} values={values} inherited={settings.inherited} unsetLabel="Emulator default" idPrefix="game-emulator" onChange={setValues} />
+      <div className="dialog-actions"><button className="primary" disabled={!changed || saving}>{saving ? "Saving…" : "Save"}</button></div>
+    </form>
+    {message && <p className="inline-status" role="status">{message}</p>}
+  </DetailSection>;
+}
+
 export function GameDataPanel({ game, items, setItems }: {
   game: Game;
   items: GameDataItem[];
@@ -1648,7 +1832,7 @@ export function GameDataPanel({ game, items, setItems }: {
 
   return <DetailSection title="Game Data Vault">
     <div className="vault-intro">
-      <div><span className="eyebrow">APP-OWNED · VERSIONED</span><h4>Your saves, with an evidence trail</h4><p>Files are stored as opaque data in Ludarium, never executed or copied into the read-only game library.</p></div>
+      <div><span className="eyebrow">Kept by Ludarium, with every version</span><h4>Your saves, with an evidence trail</h4><p>Files are stored as opaque data in Ludarium, never executed or copied into the read-only game library.</p></div>
       <div className="vault-summary" aria-label="Game data summary"><span><b>{saves}</b><small>saves</small></span><span><b>{states}</b><small>states</small></span><span><b>{bytes(totalBytes)}</b><small>current data</small></span></div>
     </div>
     <form className="vault-composer" onSubmit={(event) => void createEntry(event)}>
@@ -1725,7 +1909,7 @@ function GameDataCard({ game, item, onUpdated, onDeleted }: {
     {confirmation.dialog}
     <header><span className={`vault-kind ${item.entry.kind === "SaveState" ? "state" : ""}`}>{item.entry.kind === "Save" ? "SAVE" : "STATE"}</span><div><h4 data-l10n="off">{item.entry.name}</h4><p data-l10n={item.entry.emulator || item.entry.device ? "off" : undefined}>{[item.entry.emulator, item.entry.device].filter(Boolean).join(" · ") || "No emulator or device label"}</p></div><strong>r{item.currentRevision.sequence}</strong></header>
     {item.entry.notes && <p className="vault-card-notes" data-l10n="off">{item.entry.notes}</p>}
-    <div className="vault-evidence"><span><small>Current file</small><b data-l10n="off">{item.currentRevision.fileName}</b></span><span><small>Size</small><b>{bytes(item.currentRevision.length)}</b></span><span><small>SHA-256</small><code title={item.currentRevision.sha256}>{item.currentRevision.sha256.slice(0, 12)}…</code></span><span><small>Stored</small><b>{new Date(item.currentRevision.createdAt).toLocaleString()}</b></span></div>
+    <div className="vault-evidence"><span><small>Current file</small><b data-l10n="off">{item.currentRevision.fileName}</b></span><span><small>Size</small><b>{bytes(item.currentRevision.length)}</b></span><span><small>SHA-256</small><code title={item.currentRevision.sha256}>{item.currentRevision.sha256.slice(0, 12)}…</code></span><span><small>Stored</small><b>{formatDateTime(item.currentRevision.createdAt)}</b></span></div>
     <div className="inline-actions vault-actions">
       <button onClick={() => void apiDownload(`/games/${game.id}/data/${item.entry.id}/revisions/${item.currentRevision.id}/content`, item.currentRevision.fileName)}>Download current</button>
       <input ref={revisionInput} hidden disabled={revisionUploading} type="file" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadRevision(file); event.target.value = ""; }} />
@@ -1743,7 +1927,7 @@ function GameDataCard({ game, item, onUpdated, onDeleted }: {
       })}>Delete</button>
     </div>
     {editing && <form className="vault-metadata" onSubmit={(event) => void saveMetadata(event)}><label className="field"><span>Name</span><input required maxLength={120} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label><label className="field"><span>Emulator</span><input maxLength={80} value={draft.emulator} onChange={(event) => setDraft({ ...draft, emulator: event.target.value })} /></label><label className="field"><span>Device</span><input maxLength={80} value={draft.device} onChange={(event) => setDraft({ ...draft, device: event.target.value })} /></label><label className="field vault-notes"><span>Notes</span><textarea rows={2} maxLength={1000} value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} /></label><div className="dialog-actions"><button type="button" onClick={() => setEditing(false)}>Cancel</button><button className="primary">Save details</button></div></form>}
-    <details className="vault-history" onToggle={(event) => { if (event.currentTarget.open) void loadHistory(); }}><summary>{item.entry.revisionCount} {item.entry.revisionCount === 1 ? "revision" : "revisions"} · immutable history</summary>{historyLoading ? <Loading /> : revisions && <div>{revisions.map((revision) => <div className="vault-revision" key={revision.id}><span><b>Revision {revision.sequence}</b><small>{revision.fileName} · {bytes(revision.length)} · {new Date(revision.createdAt).toLocaleString()}</small></span><code title={revision.sha256}>{revision.sha256.slice(0, 12)}…</code><button onClick={() => void apiDownload(`/games/${game.id}/data/${item.entry.id}/revisions/${revision.id}/content`, revision.fileName)}>Download</button></div>)}</div>}</details>
+    <details className="vault-history" onToggle={(event) => { if (event.currentTarget.open) void loadHistory(); }}><summary>{item.entry.revisionCount} {item.entry.revisionCount === 1 ? "revision" : "revisions"} · immutable history</summary>{historyLoading ? <Loading /> : revisions && <div>{revisions.map((revision) => <div className="vault-revision" key={revision.id}><span><b>Revision {revision.sequence}</b><small>{revision.fileName} · {bytes(revision.length)} · {formatDateTime(revision.createdAt)}</small></span><code title={revision.sha256}>{revision.sha256.slice(0, 12)}…</code><button onClick={() => void apiDownload(`/games/${game.id}/data/${item.entry.id}/revisions/${revision.id}/content`, revision.fileName)}>Download</button></div>)}</div>}</details>
     {message && <p className="inline-status" role="status">{message}</p>}
   </article>;
 }
@@ -1802,7 +1986,7 @@ function AchievementsPanel({ progress }: { progress: GameAchievementProgress | n
   const percent = progress.total ? Math.round(progress.earned / progress.total * 100) : 0;
   return <DetailSection title="Achievements">
     <div className="achievement-summary"><span><b>{progress.earned}</b><small>earned</small></span><span><b>{progress.total}</b><small>available</small></span><span><b>{percent}%</b><small>complete</small></span><div className="progress"><i style={{ width: `${percent}%` }} /></div></div>
-    <small>Cached from {progress.provider} · updated {new Date(progress.updatedAt).toLocaleString()}</small>
+    <small>Cached from {progress.provider} · updated {formatDateTime(progress.updatedAt)}</small>
     <div className="achievement-list">{progress.achievements.map((achievement) => <article className={achievement.unlocked ? "unlocked" : "locked"} key={achievement.id}><AchievementBadge url={achievement.badgeUrl} title={achievement.title} /><span><b data-l10n="off">{achievement.title}</b><small data-l10n={achievement.description ? "off" : undefined}>{achievement.description || "No description"}</small></span><strong>{achievement.points} pts</strong><em>{achievement.unlocked ? "Unlocked" : "Locked"}</em></article>)}</div>
   </DetailSection>;
 }
@@ -1880,20 +2064,36 @@ function CreateGame({
 }
 function Platforms({ selected }: { selected?: string }) {
   const [items, setItems] = useState<PlatformSummary[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [reloadVersion, setReloadVersion] = useState(0);
   useEffect(() => {
-    api<PlatformSummary[]>("/platforms").then(setItems);
-  }, []);
-  return !items ? (
-    <Loading />
-  ) : (
+    const controller = new AbortController();
+    setLoadError("");
+    api<PlatformSummary[]>("/platforms", { signal: controller.signal })
+      .then((next) => { if (!controller.signal.aborted) setItems(next); })
+      .catch((error) => { if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Platforms could not be loaded."); });
+    return () => controller.abort();
+  }, [reloadVersion]);
+  return (
     <>
       <div className="platform-overview-heading">
-        <span className="eyebrow">COLLECTION TOPOLOGY</span>
         <h2>Your platforms</h2>
         <p>
           Select a platform to browse only the games filed in that collection.
         </p>
       </div>
+      {loadError && !items ? (
+        <LoadFailure title="Platforms couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />
+      ) : !items ? (
+        <Skeleton variant="cards" count={6} label="Loading platforms…" />
+      ) : !items.length ? (
+        <Empty
+          title="No platforms yet"
+          text="Platforms appear once a scan identifies games in a library. Nothing in your sources is changed."
+          action={<a className="button primary" href={href("Activity", "scans")}>Open scans</a>}
+          visual="library"
+        />
+      ) : (
       <div className="platform-grid">
         {items.map((p) => (
           <a
@@ -1908,21 +2108,22 @@ function Platforms({ selected }: { selected?: string }) {
             </span>
             <span className="platform-facts">
               <span>
-                <small>Games</small><b>{p.games.toLocaleString()}</b>
+                <small>Games</small><b>{formatNumber(p.games)}</b>
               </span>
               <span>
-                <small>Files</small><b>{p.artifacts.toLocaleString()}</b>
+                <small>Files</small><b>{formatNumber(p.artifacts)}</b>
               </span>
               <span>
                 <small>Storage</small><b>{bytes(p.bytes)}</b>
               </span>
             </span>
             <span className="platform-open">
-              <i className="status-dot good" /> Browse games <strong>→</strong>
+              <i className="status-dot good" aria-hidden="true" /> Browse games <strong aria-hidden="true">→</strong>
             </span>
           </a>
         ))}
       </div>
+      )}
     </>
   );
 }
@@ -1934,31 +2135,48 @@ function Files({
   initialId?: string;
 }) {
   const [data, setData] = useState<Page<Artifact> | null>(null);
-  const [q, setQ] = useState(windows ? "PC/" : "");
+  // The Windows view is scoped to PC/ folders by the query it sends, not by text the operator has to
+  // notice and delete in the search box.
+  const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<ArtifactDetails | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const [reloadVersion, setReloadVersion] = useState(0);
   const trigger = useRef<HTMLElement | null>(null);
+  const deepLinkOpened = useRef(false);
   useEffect(() => {
+    let live = true;
+    const query = windows ? `PC/${q}` : q;
     const t = setTimeout(
       () =>
         api<Page<Artifact>>(
-          `/artifacts?q=${encodeURIComponent(q)}&page=${page}&pageSize=50`,
+          `/artifacts?q=${encodeURIComponent(query)}&page=${page}&pageSize=50`,
         ).then(async (d) => {
+          if (!live) return;
           setData(d);
-          if (initialId && !selected) {
-            const details = await api<ArtifactDetails>(
-              `/artifacts/${initialId}`,
-            );
-            setSelected(details);
+          setLoadError("");
+          if (initialId && !deepLinkOpened.current) {
+            deepLinkOpened.current = true;
+            try {
+              const details = await api<ArtifactDetails>(`/artifacts/${initialId}`);
+              if (live) setSelected(details);
+            } catch (error) {
+              if (live) setDetailError(error instanceof Error ? error.message : "The file details could not be opened.");
+            }
           }
+        }).catch((error) => {
+          if (live) setLoadError(error instanceof Error ? error.message : "Files could not be loaded.");
         }),
       160,
     );
-    return () => clearTimeout(t);
-  }, [q, page]);
+    return () => { live = false; clearTimeout(t); };
+  }, [q, page, reloadVersion]);
   const inspect = (id: string, el: HTMLElement) => {
     trigger.current = el;
-    api<ArtifactDetails>(`/artifacts/${id}`).then(setSelected);
+    setDetailError("");
+    api<ArtifactDetails>(`/artifacts/${id}`).then(setSelected)
+      .catch((error) => setDetailError(error instanceof Error ? error.message : "The file details could not be opened."));
   };
   return (
     <>
@@ -1973,29 +2191,34 @@ function Files({
       )}
       <div className="collection-toolbar">
         <label className="field search-field">
-          <span>{windows ? "Find installers" : "Find files or paths"}</span>
+          <span>{windows ? "Find installers in PC folders" : "Find files or paths"}</span>
           <input
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
               setPage(1);
             }}
+            placeholder={windows ? "Installer or folder name" : "File name, folder or hash"}
+            autoComplete="off"
           />
         </label>
-        <span className="result-count">
-          {data?.total.toLocaleString() || 0} files
+        <span className="result-count" aria-live="polite">
+          {data ? countOf(data.total, "file", "files") : "Counting files…"}
         </span>
       </div>
-      {!data ? (
-        <Loading />
+      {detailError && <div className="library-load-notice error" role="alert"><span><strong>File details could not be opened.</strong> {detailError}</span></div>}
+      {loadError && !data ? (
+        <LoadFailure title={windows ? "Windows installers couldn’t be loaded" : "Files couldn’t be loaded"} text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />
+      ) : !data ? (
+        <Skeleton variant="rows" count={8} label="Loading files…" />
       ) : !data.total ? (
         <Empty
-          title={windows ? "No Windows installers found" : "No files indexed"}
-          text="Run a scan on an available library."
+          title={q ? "No files match this search" : windows ? "No Windows installers found" : "No files indexed"}
+          text={q ? "Try a shorter part of the name or path." : "Run a scan on an available library."}
         />
       ) : (
-        <div className="file-list" role="table">
-          <div className="file-head" role="row">
+        <div className="file-list">
+          <div className="file-head" aria-hidden="true">
             <span>Name</span>
             <span>Platform / type</span>
             <span>Location</span>
@@ -2004,7 +2227,6 @@ function Files({
           </div>
           {data.items.map((a) => (
             <button
-              role="row"
               key={a.id}
               onClick={(e) => inspect(a.id, e.currentTarget)}
             >
@@ -2080,17 +2302,13 @@ function FileDrawer({
       </div>
       <DetailSection title="Related files">
         <p>
-          {data.bundles.length} related-file groups ·{" "}
-          {data.archiveMembers.length} archive entries ·{" "}
-          {data.duplicates.length} exact duplicates.
+          {`${countOf(data.bundles.length, "related-file group", "related-file groups")} · ${countOf(data.archiveMembers.length, "archive entry", "archive entries")} · ${countOf(data.duplicates.length, "exact duplicate", "exact duplicates")}.`}
         </p>
         {data.bundles.map((b) => (
           <div className="detail-row" key={b.id}>
             <span>
               <b>{b.name}</b>
-              <small>
-                {b.members.length} related files · {b.state}
-              </small>
+              <small>{`${countOf(b.members.length, "related file", "related files")} · ${b.state}`}</small>
             </span>
           </div>
         ))}
@@ -2117,9 +2335,7 @@ function FileDrawer({
             <div className="detail-row" key={i}>
               <span>
                 <b>{e.kind}</b>
-                <small>
-                  {e.value} · {e.source} · {e.confidence}
-                </small>
+                <small data-l10n="off">{`${e.value} · ${e.source} · ${e.confidence}`}</small>
               </span>
             </div>
           ))}

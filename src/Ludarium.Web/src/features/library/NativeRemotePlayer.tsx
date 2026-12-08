@@ -1,20 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import type { Game, NativeRemotePlayerSession, NativeSaveDataRevision } from "../../api/types";
-import { api, bytes } from "../../api/client";
+import { ApiError, api, bytes } from "../../api/client";
 import { captureSaveData, listSaveData, restoreSaveData, sessionUrl } from "../../api/nativePlayers";
+import { formatDate } from "../../i18n/format";
 
-const sessionTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const revisionTime = new Intl.DateTimeFormat(undefined, {
-  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-});
+// In the interface language, not the operating system's, and resolved per render so a language
+// switch applies at once.
+const sessionTime = (value: string) => formatDate(value, { hour: "2-digit", minute: "2-digit" });
+const revisionTime = (value: string) => formatDate(value, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 const platformNames: Record<string, string> = {
   switch: "Nintendo Switch",
+  switch2: "Nintendo Switch 2",
   gamecube: "Nintendo GameCube",
   wii: "Nintendo Wii",
 };
 
 type Action = "pause-resume" | "fullscreen" | "save-state" | "load-state" | "stop";
+const streamLabels = {
+  waiting: "Waiting for the stream",
+  connected: "Stream connected",
+  disconnected: "Stream disconnected",
+  ended: "Session ended",
+  unavailable: "Stream status unavailable",
+};
 
 /**
  * The embedded shell for every isolated native player.
@@ -34,7 +43,8 @@ export function NativeRemotePlayer({ game, session, savestates, vaultBacked, onE
   const shell = useRef<HTMLElement>(null);
   const exitButton = useRef<HTMLButtonElement>(null);
   const onExitRef = useRef(onExit);
-  const [connection, setConnection] = useState<"connecting" | "connected" | "opened">("connecting");
+  const [opening, setOpening] = useState(true);
+  const [stream, setStream] = useState<keyof typeof streamLabels | null>(null);
   const [frameKey, setFrameKey] = useState(0);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -74,12 +84,44 @@ export function NativeRemotePlayer({ game, session, savestates, vaultBacked, onE
   // A cross-origin player frame does not always fire load. Without this the shell used to sit on
   // "Connecting…" forever with no way back other than closing the session.
   useEffect(() => {
-    setConnection("connecting");
-    const fallback = window.setTimeout(() => setConnection((value) => value === "connecting" ? "opened" : value), 8_000);
+    setOpening(true);
+    const fallback = window.setTimeout(() => setOpening(false), 8_000);
     return () => window.clearTimeout(fallback);
   }, [session.id, frameKey]);
 
-  const connected = connection === "connected";
+  useEffect(() => {
+    setStream(null);
+    if (session.player !== "switch2") return;
+    const controller = new AbortController();
+    let nextPoll = 0;
+    let connectedOnce = false;
+    const poll = async () => {
+      try {
+        const data = await api<{ connected: boolean }>(`${sessionUrl(session.player, session.id)}/connection`,
+          { signal: controller.signal });
+        if (controller.signal.aborted || !data) return;
+        if (data.connected) connectedOnce = true;
+        setStream(data.connected ? "connected" : connectedOnce ? "disconnected" : "waiting");
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 404) {
+          setStream("ended");
+          return;
+        }
+        setStream("unavailable");
+      }
+      nextPoll = window.setTimeout(() => void poll(), 4_000);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(nextPoll);
+    };
+  }, [session.id, session.player]);
+
+  const connected = stream === "connected";
+  const status = stream ? streamLabels[stream]
+    : opening ? `Connecting to the isolated ${emulator}…` : "Player opened";
 
   const action = async (name: Action) => {
     setNotice(null);
@@ -152,18 +194,18 @@ export function NativeRemotePlayer({ game, session, savestates, vaultBacked, onE
       </div>
       <div className="switch-player-status" role="status">
         <i className={connected ? "connected" : ""} aria-hidden="true" />
-        {connected ? "Player connected" : connection === "opened" ? "Player opened" : `Connecting to the isolated ${emulator}…`}
+        {status}
       </div>
       <div className="switch-player-actions">
         {session.externalUrl && <a className="button secondary compact" href={session.externalUrl} target="_blank" rel="noreferrer">Secure standalone</a>}
-        {connection === "opened" && <button className="secondary compact" onClick={() => setFrameKey((value) => value + 1)}>Reload player</button>}
+        {!opening && stream !== "ended" && <button className="secondary compact" onClick={() => setFrameKey((value) => value + 1)}>Reload player</button>}
         <button className="secondary compact" aria-expanded={controlsOpen} onClick={() => setControlsOpen((value) => !value)}>Controls</button>
         <button className="secondary compact" onClick={() => void shell.current?.requestFullscreen().catch(() => undefined)}>Full screen</button>
         <button ref={exitButton} className="switch-player-exit" onClick={onExit} aria-label={`Close ${emulator} player`}>×</button>
       </div>
     </header>
     <div className="switch-player-stage">
-      {connection === "connecting" && <div className="switch-player-loading" aria-hidden="true">
+      {opening && !connected && <div className="switch-player-loading" aria-hidden="true">
         <span className="switch-loader-orbit"><i /><i /></span>
         <b>{`Preparing ${emulator}`}</b>
         <small>The exact read-only game is being started.</small>
@@ -175,7 +217,7 @@ export function NativeRemotePlayer({ game, session, savestates, vaultBacked, onE
         allow="autoplay; fullscreen; gamepad; screen-wake-lock"
         allowFullScreen
         sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-modals"
-        onLoad={() => setConnection("connected")}
+        onLoad={() => setOpening(false)}
       />
       {controlsOpen && <aside className="switch-player-controls" aria-label={`${emulator} player controls`}>
         <header><strong>Player controls</strong><button className="compact" onClick={() => setControlsOpen(false)} aria-label="Close controls">×</button></header>
@@ -208,7 +250,7 @@ export function NativeRemotePlayer({ game, session, savestates, vaultBacked, onE
               {revisions.map((revision) => <li key={revision.id}>
                 <span>
                   <b>Revision {revision.sequence}{revision.current ? " · latest" : ""}</b>
-                  <small>{revisionTime.format(new Date(revision.createdAt))} · {bytes(revision.length)} · {revision.sha256.slice(0, 12)}…</small>
+                  <small>{revisionTime(revision.createdAt)} · {bytes(revision.length)} · {revision.sha256.slice(0, 12)}…</small>
                 </span>
                 <button disabled={busy !== ""} onClick={() => void restore(revision)}>
                   {busy === revision.id ? "Restoring…" : "Restore"}
@@ -224,7 +266,7 @@ export function NativeRemotePlayer({ game, session, savestates, vaultBacked, onE
       <span>{session.exactGameLaunch
         ? <><b data-l10n="off">{game.title}</b> launched directly in {emulator}.</>
         : <>Select <b data-l10n="off">{game.title}</b> inside {emulator}.</>}</span>
-      <span>{(session.platform && platformNames[session.platform]) ?? emulator} · session expires {sessionTime.format(new Date(session.expiresAt))}</span>
+      <span>{(session.platform && platformNames[session.platform]) ?? emulator} · session expires {sessionTime(session.expiresAt)}</span>
     </footer>
   </section>;
 }

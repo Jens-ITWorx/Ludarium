@@ -13,20 +13,30 @@ export function ArtworkPreview({
   candidateId,
   platform,
   className = "",
+  backdrop = false,
+  onMissing,
+  eager = false,
 }: {
   gameId: string;
   title: string;
   candidateId?: string;
   platform?: string | null;
   className?: string;
+  /** Lay the same artwork, blurred by CSS, behind the card this preview sits in. */
+  backdrop?: boolean;
+  /** Told once the server has answered that this game has no artwork. */
+  onMissing?: () => void;
+  /** Load at once instead of when scrolled near, so a row can drop coverless games before they are seen. */
+  eager?: boolean;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [attempted, setAttempted] = useState(false);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(eager);
   const ref = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     const element = ref.current;
+    if (eager) return;
     if (!element || typeof IntersectionObserver === "undefined") {
       setVisible(true);
       return;
@@ -39,7 +49,7 @@ export function ArtworkPreview({
     }, { rootMargin: "240px" });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [eager]);
 
   useEffect(() => {
     if (!visible) return;
@@ -53,7 +63,11 @@ export function ArtworkPreview({
     setAttempted(false);
     void apiBlob(`/games/${gameId}/artwork${parameters.size ? `?${parameters}` : ""}`, controller.signal)
       .then((blob) => {
-        if (!blob || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          onMissing?.();
+          return;
+        }
         objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
       })
@@ -75,7 +89,11 @@ export function ArtworkPreview({
       className={`artwork-preview retail-cover ${url ? "has-artwork" : ""} ${attempted ? "attempted" : ""} ${className}`}
       data-platform={coverPlatform}
     >
-      {url ? <img src={url} alt="" /> : <span aria-hidden="true">{title.slice(0, 1).toUpperCase()}</span>}
+      {url && backdrop && <span className="artwork-preview-backdrop" aria-hidden="true" style={{ backgroundImage: `url(${url})` }} />}
+      {url ? <img src={url} alt="" onError={() => {
+        setUrl((current) => current === url ? null : current);
+        onMissing?.();
+      }} /> : <span aria-hidden="true">{title.slice(0, 1).toUpperCase()}</span>}
     </span>
   );
 }

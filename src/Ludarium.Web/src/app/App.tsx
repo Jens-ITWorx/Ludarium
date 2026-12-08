@@ -1,19 +1,27 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { api, clearToken, readToken } from "../api/client";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { api, readToken, signOut } from "../api/client";
+import { clearSharedRequests } from "../api/sharedRequests";
 import type { Status } from "../api/types";
 import { parseRoute } from "./routes";
 import type { Route } from "./routes";
 import { AppShell } from "./AppShell";
 import { Login } from "./Login";
 import { Loading } from "../components/Overlay";
+import { RouteErrorBoundary } from "../components/RouteErrorBoundary";
 import { useLocaleDocument } from "../i18n/locale";
 
-const Home = lazy(() => import("../features/home/Home").then((module) => ({ default: module.Home })));
-const LibraryWorkspace = lazy(() => import("../features/library/LibraryWorkspace").then((module) => ({ default: module.LibraryWorkspace })));
-const Attention = lazy(() => import("../features/attention/Attention").then((module) => ({ default: module.Attention })));
-const Activity = lazy(() => import("../features/activity/Activity").then((module) => ({ default: module.Activity })));
-const Settings = lazy(() => import("../features/settings/Settings").then((module) => ({ default: module.Settings })));
-const Wishlist = lazy(() => import("../features/wishlist/Wishlist").then((module) => ({ default: module.Wishlist })));
+// Created per generation: React keeps a lazy component's failed import for good, so retrying a route
+// whose chunk failed to download needs a fresh lazy component rather than the cached rejection.
+function createPages() {
+  return {
+    Home: lazy(() => import("../features/home/Home").then((module) => ({ default: module.Home }))),
+    LibraryWorkspace: lazy(() => import("../features/library/LibraryWorkspace").then((module) => ({ default: module.LibraryWorkspace }))),
+    Attention: lazy(() => import("../features/attention/Attention").then((module) => ({ default: module.Attention }))),
+    Activity: lazy(() => import("../features/activity/Activity").then((module) => ({ default: module.Activity }))),
+    Settings: lazy(() => import("../features/settings/Settings").then((module) => ({ default: module.Settings }))),
+    Wishlist: lazy(() => import("../features/wishlist/Wishlist").then((module) => ({ default: module.Wishlist }))),
+  };
+}
 export function App() {
   const locale = useLocaleDocument();
   const [authenticated, setAuthenticated] = useState(
@@ -22,9 +30,11 @@ export function App() {
   const [route, setRoute] = useState<Route>(parseRoute);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
+  const [pageGeneration, setPageGeneration] = useState(0);
+  const { Home, LibraryWorkspace, Attention, Activity, Settings, Wishlist } = useMemo(createPages, [pageGeneration]);
   const refresh = () =>
     api<Status>("/system/status")
-      .then(setStatus)
+      .then((next) => { setStatus(next); setError(""); })
       .catch((e) => setError(e.message));
   useEffect(() => {
     const change = () => setRoute(parseRoute());
@@ -77,7 +87,7 @@ export function App() {
       />
     );
   const content = {
-    Home: <Home status={status} refresh={refresh} />,
+    Home: <Home status={status} refresh={refresh} statusError={error} />,
     Library: <LibraryWorkspace route={route} />,
     Wishlist: <Wishlist />,
     Attention: <Attention section={route.section} refreshStatus={refresh} />,
@@ -90,7 +100,8 @@ export function App() {
       route={route}
       status={status}
       onSignOut={() => {
-        clearToken();
+        signOut();
+        clearSharedRequests();
         setAuthenticated(false);
       }}
     >
@@ -99,7 +110,10 @@ export function App() {
           Could not refresh archive status. {error}
         </p>
       )}
-      <Suspense fallback={<Loading />}>{content}</Suspense>
+      {/* Keyed by page so navigating away from a failed workspace starts the next one clean. */}
+      <RouteErrorBoundary key={route.page} area={route.page} onRetry={() => setPageGeneration((value) => value + 1)}>
+        <Suspense fallback={<Loading />}>{content}</Suspense>
+      </RouteErrorBoundary>
     </AppShell>
   );
 }

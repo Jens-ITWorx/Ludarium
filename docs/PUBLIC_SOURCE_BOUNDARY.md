@@ -5,8 +5,8 @@ evidence, infrastructure topology, historical scan reports and screenshots made 
 library. Its Git history must therefore remain private even when the application source is published.
 
 Public releases are created as a new, parentless repository from `public-source.allowlist`. The export
-contains the application, tests, safe deployment examples, required asset provenance and one synthetic
-empty-library screenshot. It excludes production workflows, live validation evidence, security scan
+contains the application, tests, safe deployment examples, required asset provenance and screenshots of
+synthetic demo archives. It excludes production workflows, live validation evidence, security scan
 artifacts, SBOM archives, internal plans, agent instructions, operational status records and media made
 from commercial games or firmware.
 

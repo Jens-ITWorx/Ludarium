@@ -10,6 +10,7 @@ export type Route = {
   section: string;
   id?: string;
   filter?: string;
+  playable?: boolean;
 };
 const redirects: Record<string, Route> = {
   Overview: { page: "Home", section: "overview" },
@@ -48,6 +49,7 @@ export function parseRoute(): Route {
       }[page],
     id: params.get("id") || undefined,
     filter: params.get("platform") || undefined,
+    playable: params.get("playable") === "true",
   };
 }
 export function href(page: PrimaryRoute, section?: string, id?: string) {

@@ -8,6 +8,7 @@ const screenshotDir = process.env.PLAYWRIGHT_SCREENSHOT_DIR;
 const mutateCatalog = process.env.PLAYWRIGHT_MUTATE_CATALOG !== "0";
 const browser = await chromium.launch({ headless: true });
 const errors = [];
+const homeHeading = (page) => page.locator(".home-status h1, .home-play h1");
 async function authenticate(page) {
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   page.on("pageerror", (e) => errors.push(e.message));
@@ -19,7 +20,7 @@ async function authenticate(page) {
     await page.getByRole("button", { name: "Open Ludarium" }).click();
     await login.waitFor({ state: "hidden" });
   }
-  await page.locator(".home-status h1").waitFor();
+  await homeHeading(page).waitFor();
 }
 async function api(path) {
   const response = await fetch(`${baseUrl}/api/v1${path}`, {
@@ -48,7 +49,8 @@ async function assertRefusalsCarryAMessage() {
   });
   assert.equal(response.status, 400);
   const body = await response.json();
-  assert.ok(body.message, "a request the API could not read was refused without saying why");
+  // The API answers every refusal as RFC 7807 problem details: `title` names the kind, `detail` says why.
+  assert.ok(body.title && body.detail, "a request the API could not read was refused without saying why");
 }
 async function findUnplayableGame() {
   const catalog = await api("/games?pageSize=50");
@@ -106,7 +108,7 @@ try {
   });
   await page.locator(".controller-status").waitFor({ state: "detached" });
   await page.waitForLoadState("networkidle");
-  assert.doesNotMatch(await page.locator(".home-status h1").innerText(), /\b1 items\b/i);
+  assert.doesNotMatch(await page.locator(".home-status :is(h1, h2)").first().innerText(), /\b1 items\b/i);
   // The primary sidebar stays focused on the eight top-level destinations. Deep archive and
   // playability tools remain available inside Library and Settings instead of duplicating routes.
   assert.equal(await page.locator("aside nav a").count(), 8);
@@ -121,19 +123,29 @@ try {
       .isVisible(),
   );
   assert.equal(await page.locator(".metric").count(), 4);
-  // Home's ceiling covers a full "Recently played" section plus the prioritized archive-health
-  // signals. A third recent row or an unbounded attention list still exceeds this budget.
-  const homeHasRecent = await page.locator(".home-recent").count() > 0;
+  // Keep the archive summary compact. The cover shelf, platform shelf and wishlist each
+  // have a separate budget because they add a row without changing the archive summary.
+  const homeHasRecent = await page.locator(".home-play h1, .home-recent h2").count() > 0;
   const homeBudget = homeHasRecent ? 1700 : 1380;
   const heroHeight = await page.locator(".home-status").evaluate((section) => section.getBoundingClientRect().height);
   const metricHeight = await page.locator(".metric-grid").evaluate((section) => section.getBoundingClientRect().height);
   assert.ok(heroHeight <= 440, `Home hero is ${heroHeight}px tall; its budget is 440px.`);
   assert.ok(metricHeight <= 140, `Home metrics are ${metricHeight}px tall; their budget is 140px.`);
+  let shelfHeight = 0;
+  for (const [label, budget] of [["Recently added", 320], ["Platforms", 260], ["Your wishlist", 300]]) {
+    const shelf = page.getByRole("region", { name: label, exact: true });
+    const height = await shelf.evaluateAll((sections) =>
+      sections.reduce((total, section) => total + section.getBoundingClientRect().height, 0));
+    assert.ok(height <= budget, `${label} is ${Math.ceil(height)}px tall; its budget is ${budget}px.`);
+    shelfHeight += height;
+  }
   const homeHeight = await page.evaluate(() => document.documentElement.scrollHeight);
-  assert.ok(homeHeight <= homeBudget, `Home is ${homeHeight}px tall; its budget is ${homeBudget}px.`);
+  const homeSummaryHeight = Math.ceil(homeHeight - shelfHeight);
+  assert.ok(homeSummaryHeight <= homeBudget, `Home excluding shelves is ${homeSummaryHeight}px tall; its budget is ${homeBudget}px.`);
   if (homeHasRecent)
     assert.ok(
-      (await page.locator(".home-recent").evaluate((section) => section.getBoundingClientRect().height)) <= 320,
+      (await page.locator(".home-play .home-recent-list, .home-recent .home-recent-list").evaluateAll((lists) =>
+        lists.reduce((height, list) => height + list.getBoundingClientRect().height, 0))) <= 320,
       "the recently-played section grew past the two rows its own limit allows",
     );
   await shot(page, "home-desktop");
@@ -144,19 +156,36 @@ try {
   const option = page.getByRole("option").filter({ hasText: unplayable.title }).first();
   await option.waitFor();
   await option.click();
-  await page.getByRole("heading", { name: "Library" }).waitFor();
-  await page.locator(".drawer").waitFor();
-  assert.equal(
-    await page.locator(".detail-lead h3").evaluate((heading) => getComputedStyle(heading).color),
-    "rgb(242, 247, 255)",
-    "the light theme must not render the game title dark on the dark detail hero",
-  );
+  await page.waitForURL((url) => url.hash.startsWith("#Library?") &&
+    new URLSearchParams(url.hash.split("?")[1]).get("id") === unplayable.id);
+  await page.getByRole("dialog", { name: unplayable.title, exact: true }).waitFor();
+  const detailHeading = page.locator(".detail-lead h3");
+  assert.equal(await detailHeading.innerText(), unplayable.title);
+  for (const theme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.locator(`html[data-theme="${theme}"]`).waitFor({ state: "attached" });
+    const contrast = await detailHeading.evaluate((heading) => {
+      const luminance = (color) => {
+        const channels = color.match(/[\d.]+/g).slice(0, 3).map((value) => {
+          const channel = Number(value) / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+      };
+      const text = luminance(getComputedStyle(heading).color);
+      const surface = luminance(getComputedStyle(heading.closest(".detail-lead")).backgroundColor);
+      return (Math.max(text, surface) + 0.05) / (Math.min(text, surface) + 0.05);
+    });
+    assert.ok(contrast >= 4.5, `The game title has ${contrast.toFixed(2)}:1 contrast in the ${theme} theme.`);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
   await shot(page, "game-detail-desktop");
-  assert.equal(await page.getByRole("button", { name: "Play now" }).count(), 0);
   const playOptions = page.getByRole("region", { name: "Play options" });
-  await playOptions.waitFor();
-  assert.ok(await playOptions.isVisible());
-  assert.ok(await playOptions.getByText("No playable copy available").isVisible());
+  const refusal = playOptions.getByRole("link", { name: "Why can’t this start?" });
+  await refusal.waitFor();
+  assert.match(await refusal.getAttribute("href"), /#Settings\?view=repair$/);
+  assert.equal(await playOptions.getByRole("button", { name: /^Play (now|in .+)$/ }).count(), 0);
+  assert.ok((await playOptions.locator(".play-panel-copy strong").innerText()).trim(), "The refusal must name a reason.");
   if (mutateCatalog) {
     const metadataValue = `Ludarium synthetic fixture studio ${Date.now()}`;
     await page.getByRole("button", { name: "Edit metadata" }).click();
@@ -206,8 +235,9 @@ try {
     await player.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Close" }).click();
     await page.goto(`${baseUrl}/#Home`, { waitUntil: "networkidle" });
-    await page.getByRole("heading", { name: "Recently played" }).waitFor();
-    const recent = page.locator(".home-recent-list article").filter({ hasText: playedTitle }).first();
+    const recentSection = page.getByRole("region", { name: "Jump back in" });
+    await recentSection.waitFor();
+    const recent = recentSection.getByRole("article").filter({ hasText: playedTitle }).first();
     await recent.getByRole("link", { name: `Open details for ${playedTitle}` }).waitFor();
     const recentPlay = recent.getByRole("button", { name: /^(Play|Resume)$/ });
     await recentPlay.waitFor();
@@ -263,6 +293,8 @@ try {
     const catalog = await api("/games?pageSize=50");
     const [first, second] = catalog.items ?? catalog;
     assert.ok(second, "Bulk organising needs at least two games in the archive.");
+    await page.getByText("Library actions", { exact: true }).click();
+    await page.getByRole("button", { name: "Select games", exact: true }).click();
     for (const game of [first, second])
       await page.getByRole("checkbox", { name: `Select ${game.title}` }).check();
     const bulk = page.getByRole("group", { name: "2 selected games" });
@@ -316,7 +348,7 @@ try {
   assert.ok(await page.getByText("Content identity").isVisible());
   await page.getByRole("button", { name: "Close" }).click();
   await page.goto(`${baseUrl}/#Wishlist`, { waitUntil: "networkidle" });
-  await page.getByRole("heading", { name: "Wishlist" }).waitFor();
+  await page.getByRole("heading", { name: "Wishlist", level: 1, exact: true }).waitFor();
   const wishTitle = `Synthetic wishlist ${Date.now()}`;
   await page.getByRole("button", { name: "Add a game" }).click();
   await page.getByLabel("Game title").fill(wishTitle);
@@ -410,7 +442,7 @@ try {
   }
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await page.locator(".app-shell > aside").getByRole("link", { name: "Home", exact: true }).click();
-  await page.locator(".home-status h1").waitFor();
+  await homeHeading(page).waitFor();
   assert.equal(await page.evaluate(() => window.scrollY), 0);
   assert.equal(errors.length, 0, `Console errors: ${errors.join("; ")}`);
   assert.equal(
@@ -448,7 +480,7 @@ try {
   );
   await mp.getByRole("button", { name: "Filters & view" }).click();
   const mobilePlatform = mp.locator("label.field").filter({ hasText: "Platform" }).locator("select");
-  assert.ok((await mobilePlatform.locator("option").count()) > 1);
+  await mobilePlatform.locator("option").nth(1).waitFor({ state: "attached" });
   await mobilePlatform.selectOption({ index: 1 });
   await mp.waitForLoadState("networkidle");
   assert.match(mp.url(), /platform=/);

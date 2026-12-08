@@ -13,7 +13,7 @@ export function BrowserPlayer({ game, session, onExit }: {
   const requiresTopLevelContext = session.core === "ppsspp";
   return <section className="browser-player" aria-label={`Browser player for ${game.title}`}>
     <header>
-      <div><span className="eyebrow">PLAYING IN BROWSER</span><h3 data-l10n="off">{game.title}</h3><p>{platformName(session.platform)} · {session.emulator} · core {session.core}</p></div>
+      <div><span className="eyebrow">Playing in your browser</span><h3 data-l10n="off">{game.title}</h3><p>{platformName(session.platform)} · {session.emulator} · core {session.core}</p></div>
       <div className="inline-actions">
         {!requiresTopLevelContext && <button onClick={() => void frame.current?.requestFullscreen().catch(() => undefined)} aria-label="Open player fullscreen">Fullscreen</button>}
         {!requiresTopLevelContext && <a className="button secondary" href={session.launchUrl} target="_blank" rel="noreferrer">Open separately</a>}
@@ -21,7 +21,7 @@ export function BrowserPlayer({ game, session, onExit }: {
       </div>
     </header>
     {requiresTopLevelContext ? <div className="player-handoff" role="status">
-      <div><span className="eyebrow">ISOLATED PLAYER REQUIRED</span><h4>Open the PSP player in its own tab</h4><p>PPSSPP uses threaded WebAssembly, which browsers only enable in an isolated top-level page. Your read-only game and Ludarium save data stay protected.</p></div>
+      <div><span className="eyebrow">Needs its own tab</span><h4>Open the PSP player in its own tab</h4><p>PPSSPP uses threaded WebAssembly, which browsers only enable in an isolated top-level page. Your read-only game and Ludarium save data stay protected.</p></div>
       <a className="button" href={session.launchUrl} target="_blank" rel="noreferrer">Open PSP player</a>
     </div> : <>
       {state === "connecting" && <div className="player-state" role="status"><b>{`Starting ${session.emulator}…`}</b><span>{`The bundled player is preparing the selected read-only ${isPlayJs ? "disc" : "ROM"}.`}</span></div>}

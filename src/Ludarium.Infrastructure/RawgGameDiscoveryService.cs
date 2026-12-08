@@ -59,6 +59,7 @@ public sealed class RawgGameDiscoveryService(HttpClient client, string? apiKey) 
         "gamecube" => "gamecube",
         "wii" => "wii",
         "nintendo-switch" => "switch",
+        "nintendo-switch-2" => "switch2",
         _ => null
     };
 }

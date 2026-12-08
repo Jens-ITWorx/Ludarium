@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, apiDownload, bytes } from "../../api/client";
-import type { BackgroundJob, Library, LibraryHealth, Scan, Snapshot, Status } from "../../api/types";
-import { Empty, LoadFailure, Loading } from "../../components/Overlay";
-import { ArchivePipeline } from "../../components/ArchivePipeline";
+import type { BackgroundJob, Library, LibraryHealth, OperationalSettings, Scan, Snapshot, Status } from "../../api/types";
+import { Empty, LiveRegion, LoadFailure, Skeleton } from "../../components/Overlay";
+import { countOf, formatDate, formatDateTime, formatNumber } from "../../i18n/format";
 const tabs = [
   ["scans", "Scans"],
   ["history", "History"],
@@ -46,6 +46,39 @@ export function Activity({ section }: { section: string }) {
     </>
   );
 }
+/** Scan stages in the words an operator uses; unknown stages are shown as the server names them. */
+const stageLabels: Record<string, string> = {
+  Discovering: "Discovering files", Discovery: "Discovering files", Hashing: "Hashing", Analyzing: "Analyzing",
+  Analysis: "Analyzing", Identifying: "Identifying", Matching: "Matching", Processing: "Processing",
+  Finalizing: "Finalizing", Completed: "Completed", Paused: "Paused", Queued: "Queued",
+};
+const stageLabel = (stage?: string | null) => (stage ? stageLabels[stage] ?? stage : "Working");
+const scanModeLabel = (mode: string) => (mode === "Deep" ? "Full" : mode === "Integrity" ? "Integrity" : "Quick");
+
+/**
+ * A determinate bar when the total is known, an honest "total not yet known" otherwise. The bar was a
+ * bare styled div, so a screen reader heard nothing at all about how far a scan had come.
+ */
+function Progress({ label, value, total, complete = false }: { label: string; value: number; total?: number | null; complete?: boolean }) {
+  const known = complete || (total != null && total > 0);
+  const percent = complete ? 100 : known ? Math.min(100, Math.round((value / (total as number)) * 100)) : undefined;
+  return (
+    <div
+      className={`progress ${percent === undefined ? "indeterminate" : ""}`}
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+      aria-valuetext={complete ? "Complete" : known ? `${formatNumber(value)} of ${formatNumber(total)}` : `${formatNumber(value)} processed, total not yet known`}
+    >
+      <i style={{ width: percent === undefined ? "8%" : `${percent}%` }} />
+    </div>
+  );
+}
+const activePollMs = 2_000;
+const idlePollMs = 30_000;
+const scanModes = ["Quick", "Deep", "Integrity"];
 function Scans() {
   const [scans, setScans] = useState<Scan[] | null>(null);
   const [libraries, setLibraries] = useState<Library[]>([]);
@@ -53,6 +86,7 @@ function Scans() {
   const [catalogStatus, setCatalogStatus] = useState<Status | null>(null);
   const [jobs, setJobs] = useState<BackgroundJob[]>([]);
   const [mode, setMode] = useState("Quick");
+  const modeChosen = useRef(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [reloadVersion, setReloadVersion] = useState(0);
@@ -60,7 +94,9 @@ function Scans() {
   const [startingLibrary, setStartingLibrary] = useState<string | null>(null);
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [showAllJobs, setShowAllJobs] = useState(false);
-  const load = async (signal?: AbortSignal) => {
+  const pollNow = useRef<(() => Promise<void>) | null>(null);
+  /** Loads everything and reports whether a scan or background job is still moving. */
+  const load = async (signal?: AbortSignal): Promise<boolean> => {
     try {
       const [s, l, h, j, status] = await Promise.all([api<Scan[]>("/scans", { signal }), api<Library[]>("/libraries", { signal }), api<LibraryHealth[]>("/libraries/health", { signal }), api<BackgroundJob[]>("/jobs", { signal }), api<Status>("/system/status", { signal })]);
       if (!signal?.aborted) {
@@ -71,20 +107,71 @@ function Scans() {
         setCatalogStatus(status);
         setLoadError("");
       }
+      return s.some((scan) => ["Discovering", "Processing"].includes(scan.state))
+        || j.some((job) => ["Queued", "Leased"].includes(job.state))
+        || Number(status?.activeScans) > 0;
     } catch (nextError) {
       if (!signal?.aborted) setLoadError(nextError instanceof Error ? nextError.message : "Activity could not be refreshed.");
+      return false;
     }
   };
+  // Live progress while something is running, a slow heartbeat while idle, and nothing at all while
+  // the tab is hidden: five requests every two seconds, forever, was the previous cost of an open tab.
   useEffect(() => {
     const controller = new AbortController();
     let timer = 0;
     const poll = async () => {
-      await load(controller.signal);
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, 2000);
+      window.clearTimeout(timer);
+      const active = await load(controller.signal);
+      if (controller.signal.aborted || document.visibilityState === "hidden") return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(poll, active ? activePollMs : idlePollMs);
     };
+    const visibility = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "visible") void poll();
+    };
+    pollNow.current = poll;
+    document.addEventListener("visibilitychange", visibility);
     void poll();
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      pollNow.current = null;
+    };
   }, [reloadVersion]);
+  // The operator's default scan type from Settings, unless they already picked one here.
+  useEffect(() => {
+    const controller = new AbortController();
+    // Optional: without it the page simply keeps Quick, so a failure here is never surfaced.
+    Promise.resolve()
+      .then(() => api<OperationalSettings>("/system/settings", { signal: controller.signal }))
+      .then((settings) => {
+        if (!controller.signal.aborted && !modeChosen.current && scanModes.includes(settings?.defaultScanMode)) setMode(settings.defaultScanMode);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  const refreshNow = () => pollNow.current?.() ?? load().then(() => undefined);
+  // Announces a change of stage, never a changing count: two-second progress ticks read aloud would
+  // drown everything else out.
+  const runningScan = scans?.find((scan) => ["Discovering", "Processing", "Paused"].includes(scan.state));
+  const [stageAnnouncement, setStageAnnouncement] = useState("");
+  const announcedStage = useRef("");
+  useEffect(() => {
+    const key = runningScan ? `${runningScan.id}:${runningScan.state}:${runningScan.stage}` : "";
+    if (key === announcedStage.current) return;
+    const previous = announcedStage.current;
+    announcedStage.current = key;
+    if (runningScan) {
+      const name = libraries.find((library) => library.id === runningScan.libraryId)?.name;
+      const stage = runningScan.state === "Paused" ? "Paused" : stageLabel(runningScan.stage);
+      setStageAnnouncement(name ? `${name} scan: ${stage}` : `Scan: ${stage}`);
+    } else if (previous) {
+      setStageAnnouncement("The scan finished.");
+    }
+  }, [runningScan?.id, runningScan?.state, runningScan?.stage, libraries]);
   async function startAll() {
     if (startingAll) return;
     setStartingAll(true);
@@ -101,7 +188,7 @@ function Scans() {
             }),
           ),
       );
-      await load();
+      await refreshNow();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start scan");
     } finally {
@@ -115,7 +202,7 @@ function Scans() {
     setError("");
     try {
       await api(`/scans/${id}/${name}`, { method: "POST" });
-      await load();
+      await refreshNow();
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : `Could not ${name} scan`);
     } finally {
@@ -129,7 +216,7 @@ function Scans() {
     setError("");
     try {
       await api(`/jobs/${id}/${name}`, { method: "POST" });
-      await load();
+      await refreshNow();
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : `Could not ${name} job`);
     } finally {
@@ -137,18 +224,20 @@ function Scans() {
     }
   }
   if (loadError && !scans) return <LoadFailure title="Activity couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />;
-  if (!scans) return <Loading />;
+  if (!scans) return <Skeleton variant="cards" count={4} label="Loading activity…" />;
   const activeJobs = jobs.filter((job) => ["Queued", "Leased", "Paused"].includes(job.state));
   const inactiveJobs = jobs.filter((job) => !["Queued", "Leased", "Paused"].includes(job.state));
   const visibleJobs = showAllJobs
     ? jobs
     : [...activeJobs, ...inactiveJobs].slice(0, Math.max(6, activeJobs.length));
   const staleAfter = 14 * 24 * 60 * 60 * 1000;
-  const currentScan = scans.find((scan) => ["Discovering", "Processing", "Paused"].includes(scan.state));
-  const pipelineState = currentScan?.state === "Paused" ? "paused" : currentScan ? "running" : scans.some((scan) => scan.state === "Failed") ? "warning" : scans.some((scan) => scan.state === "Completed") ? "complete" : "idle";
-  const pipelineStage = currentScan?.stage?.toLowerCase().includes("hash") ? 2 : currentScan?.state === "Processing" ? 3 : currentScan ? 1 : pipelineState === "complete" ? 4 : 0;
+  const lastRecordedScan = [catalogStatus?.lastFullScanAt, catalogStatus?.lastIncrementalScanAt, ...libraryHealth.flatMap((item) => [item.lastFullScan, item.lastIncrementalScan])]
+    .filter((value): value is string => !!value)
+    .sort()
+    .at(-1);
   return (
     <>
+      <LiveRegion className="visually-hidden" message={stageAnnouncement} />
       <section className="scan-launch">
         <div>
           <h2>Scan all libraries</h2>
@@ -163,7 +252,7 @@ function Scans() {
         <select
           aria-label="Scan type"
           value={mode}
-          onChange={(e) => setMode(e.target.value)}
+          onChange={(e) => { modeChosen.current = true; setMode(e.target.value); }}
         >
           <option value="Quick">Quick scan</option>
           <option value="Deep">Full scan</option>
@@ -172,10 +261,6 @@ function Scans() {
         <button className="primary" disabled={startingAll || !libraries.some((library) => library.enabled && library.isAvailable && library.hasEntries !== false)} onClick={startAll}>
           {startingAll ? "Starting…" : "Start scan"}
         </button>
-      </section>
-      <section className="scan-story" aria-labelledby="scan-story-title">
-        <div><span className="eyebrow">SAFE DISCOVERY</span><h2 id="scan-story-title">From source to playable record</h2><p>The source stays outside Ludarium’s writable space. Every step adds evidence without changing the original.</p></div>
-        <ArchivePipeline state={pipelineState} activeStage={pipelineStage} />
       </section>
       {loadError && <div className="operation-load-warning" role="status"><span><strong>Live updates paused.</strong> {loadError}</span><button className="secondary compact" onClick={() => setReloadVersion((value) => value + 1)}>Reconnect</button></div>}
       {error && (
@@ -194,11 +279,11 @@ function Scans() {
                 className={`library-state ${l.isAvailable && l.isReadOnly ? "good" : "warn"}`}
               />
               <div>
-                <b>{l.name}</b>
+                <b data-l10n="off">{l.name}</b>
                 <small>
                   {emptySource
                     ? indexedArtifacts > 0
-                      ? `Empty source · ${indexedArtifacts.toLocaleString()} indexed files protected`
+                      ? `Empty source · ${formatNumber(indexedArtifacts)} indexed files protected`
                       : "Empty source · add content, then verify"
                     : l.isAvailable
                     ? l.isReadOnly
@@ -208,9 +293,10 @@ function Scans() {
                 </small>
               </div>
               <span>
-                {latest ? `${latest.mode} · ${latest.state}` : "Never scanned"}
+                {latest ? `${scanModeLabel(latest.mode)} · ${latest.state}` : "Never scanned"}
               </span>
               <button
+                className="secondary compact"
                 disabled={!l.enabled || !l.isAvailable || emptySource || startingLibrary === l.id}
                 title={emptySource ? "Add content to the source and verify it before scanning." : undefined}
                 onClick={async () => {
@@ -222,7 +308,7 @@ function Scans() {
                       "Idempotency-Key": `library-${l.id}-${Date.now()}`,
                     },
                     body: JSON.stringify({ mode }),
-                  }); await load(); }
+                  }); await refreshNow(); }
                   catch (nextError) { setError(nextError instanceof Error ? nextError.message : `Could not scan ${l.name}.`); }
                   finally { setStartingLibrary(null); }
                 }}
@@ -250,12 +336,12 @@ function Scans() {
             {visibleJobs.map((job) => (
               <article key={job.id}>
                 <header>
-                  <b>{job.kind === "ArtworkEnrichment" ? "Artwork enrichment" : job.kind === "MetadataEnrichment" ? "Metadata enrichment" : job.kind}</b>
+                  <b>{jobLabel(job.kind)}</b>
                   <span className={`status-pill ${job.state === "Completed" ? "good" : ["Failed", "DeadLetter"].includes(job.state) ? "danger" : "info"}`}>{job.state === "Leased" ? "Running" : job.state}</span>
                 </header>
-                <p>{job.itemsCompleted.toLocaleString()} of {job.itemsTotal?.toLocaleString() ?? "pending"} items</p>
-                <div className="progress"><i style={{ width: job.itemsTotal ? `${Math.min(100, job.itemsCompleted / job.itemsTotal * 100)}%` : "8%" }} /></div>
-                <small>Attempt {job.attempts} of {job.maxAttempts} · {formatDuration(new Date(job.updatedAt).getTime() - new Date(job.createdAt).getTime())}{job.error ? ` · ${job.error}` : ""}</small>
+                <p>{job.itemsTotal != null ? `${formatNumber(job.itemsCompleted)} of ${formatNumber(job.itemsTotal)} items` : `${countOf(job.itemsCompleted, "item", "items")} · total not yet known`}</p>
+                <Progress label={`${jobLabel(job.kind)} progress`} value={job.itemsCompleted} total={job.itemsTotal} complete={job.state === "Completed"} />
+                <small>{`Attempt ${job.attempts} of ${job.maxAttempts} · ${formatDuration(new Date(job.updatedAt).getTime() - new Date(job.createdAt).getTime())}`}{job.error && <span data-l10n="off">{` · ${job.error}`}</span>}</small>
                 <div className="inline-actions">
                   {["Queued", "Leased", "Paused"].includes(job.state) && <button disabled={activeAction !== null} onClick={() => void jobAction(job.id, "cancel")}>{activeAction === `job-${job.id}-cancel` ? "Cancelling…" : "Cancel job"}</button>}
                   {["Failed", "DeadLetter", "Cancelled"].includes(job.state) && <button disabled={activeAction !== null} onClick={() => void jobAction(job.id, "retry")}>{activeAction === `job-${job.id}-retry` ? "Retrying…" : "Retry job"}</button>}
@@ -265,6 +351,17 @@ function Scans() {
           </div>
         </>
       )}
+      <section className="scan-freshness" aria-label="Scan coverage">
+        <div className="section-heading compact-heading"><div><h2>Scan coverage</h2><p>{catalogStatus ? `${formatNumber(catalogStatus.hashedArtifacts)} of ${formatNumber(catalogStatus.presentArtifacts)} present files have a cryptographic identity.` : "Checking cryptographic identity coverage…"} Use an integrity scan to establish hashes before relying on exact duplicates or manifests.</p></div></div>
+        <div className="simple-list">
+          {libraries.map((library) => {
+            const health = libraryHealth.find((item) => item.libraryId === library.id);
+            const last = health?.lastIncrementalScan ?? health?.lastFullScan ?? null;
+            const stale = !last || Date.now() - new Date(last).getTime() > staleAfter;
+            return <article key={library.id}><span><b data-l10n="off">{library.name}</b><small>{`${library.hasEntries === false ? "Empty source — scans are paused" : health?.lastFullScan ? `Full scan ${formatDate(health.lastFullScan)}` : "No full scan recorded"} · ${last ? `last update ${formatDate(last)}` : "never scanned"}`}</small></span><span className={`status-pill ${library.hasEntries === false ? "quiet" : stale ? "warn" : "good"}`}>{library.hasEntries === false ? "Waiting for content" : stale ? "Refresh due" : "Current"}</span></article>;
+          })}
+        </div>
+      </section>
       <div className="section-heading compact-heading">
         <div>
           <h2>Recent scans</h2>
@@ -272,66 +369,54 @@ function Scans() {
         </div>
         {scans.length > 8 && <a href="#Activity?view=history">View history</a>}
       </div>
-      <section className="scan-freshness" aria-label="Scan coverage">
-        <div className="section-heading compact-heading"><div><h2>Scan coverage</h2><p>{catalogStatus ? `${catalogStatus.hashedArtifacts.toLocaleString()} of ${catalogStatus.presentArtifacts.toLocaleString()} present files have a cryptographic identity.` : "Checking cryptographic identity coverage…"} Use an integrity scan to establish hashes before relying on exact duplicates or manifests.</p></div></div>
-        <div className="simple-list">
-          {libraries.map((library) => {
-            const health = libraryHealth.find((item) => item.libraryId === library.id);
-            const last = health?.lastIncrementalScan ?? health?.lastFullScan ?? null;
-            const stale = !last || Date.now() - new Date(last).getTime() > staleAfter;
-            return <article key={library.id}><span><b>{library.name}</b><small>{library.hasEntries === false ? "Empty source — scans are paused" : health?.lastFullScan ? `Full scan ${new Date(health.lastFullScan).toLocaleDateString()}` : "No full scan recorded"} · {last ? `last update ${new Date(last).toLocaleDateString()}` : "never scanned"}</small></span><span className={`status-pill ${library.hasEntries === false ? "quiet" : stale ? "warn" : "good"}`}>{library.hasEntries === false ? "Waiting for content" : stale ? "Refresh due" : "Current"}</span></article>;
-          })}
-        </div>
-      </section>
       {!scans.length ? (
-        <Empty
-          title="No scan history"
-          text="A quick scan is the best way to build or refresh the catalog."
-          visual="activity"
-        />
+        // A library can show a full scan date while the scan list is empty: the history behind it
+        // was pruned by retention, which is different from never having scanned.
+        lastRecordedScan ? (
+          <Empty
+            title="No recent scan records"
+            text={`Older scans were pruned from the history. The most recent recorded scan finished ${formatDate(lastRecordedScan)}; run a quick scan to refresh the catalog.`}
+            visual="activity"
+          />
+        ) : (
+          <Empty
+            title="No scan history"
+            text="A quick scan is the best way to build or refresh the catalog."
+            visual="activity"
+          />
+        )
       ) : (
         <div className="scan-cards">
-          {scans.slice(0, 8).map((s) => (
+          {scans.slice(0, 8).map((s) => {
+            const libraryName = libraries.find((l) => l.id === s.libraryId)?.name || "Library";
+            const running = ["Discovering", "Processing", "Paused"].includes(s.state);
+            return (
             <article key={s.id}>
               <header>
-                <b>{s.mode === "Deep" ? "Full" : s.mode} scan</b>
+                <b>{`${scanModeLabel(s.mode)} scan`}</b>
                 <span
                   className={`status-pill ${s.state === "Completed" ? "good" : s.state === "Failed" ? "danger" : "info"}`}
                 >
                   {s.state}
                 </span>
               </header>
-              <p>
-                {libraries.find((l) => l.id === s.libraryId)?.name || "Library"}{" "}
-                · {s.itemsCompleted.toLocaleString()} files
-              </p>
-              <div className="progress">
-                <i
-                  style={{
-                    width:
-                      s.state === "Completed"
-                        ? "100%"
-                        : s.itemsTotal
-                          ? `${Math.min(100, (s.itemsCompleted / s.itemsTotal) * 100)}%`
-                          : "8%",
-                  }}
-                />
-              </div>
-              <small>{bytes(s.bytesCompleted)} checked</small>
+              <p>{`${libraryName} · ${countOf(s.itemsCompleted, "file", "files")}`}</p>
+              {running && <p className="scan-progress-text">{s.itemsTotal
+                ? `${formatNumber(s.itemsCompleted)} of ${formatNumber(s.itemsTotal)} · ${stageLabel(s.stage)}`
+                : `${countOf(s.itemsCompleted, "file", "files")} · ${stageLabel(s.stage)}`}</p>}
+              <Progress label={`${libraryName} scan progress`} value={s.itemsCompleted} total={s.itemsTotal} complete={s.state === "Completed"} />
+              <small>{`${bytes(s.bytesCompleted)} checked`}</small>
               <div className="scan-delta" aria-label="Scan changes">
-                <span>{s.newItems.toLocaleString()} new</span>
-                <span>{s.changedItems.toLocaleString()} changed</span>
-                <span>{s.movedItems.toLocaleString()} moved</span>
-                <span>{s.deletedItems.toLocaleString()} deleted</span>
+                <span>{`${formatNumber(s.newItems)} new`}</span>
+                <span>{`${formatNumber(s.changedItems)} changed`}</span>
+                <span>{`${formatNumber(s.movedItems)} moved`}</span>
+                <span>{`${formatNumber(s.deletedItems)} deleted`}</span>
                 {s.startedAt && s.finishedAt && <span>{formatDuration(new Date(s.finishedAt).getTime() - new Date(s.startedAt).getTime())}</span>}
               </div>
-              <details>
-                <summary>Technical progress</summary>
-                <p>
-                  {s.stage}
-                  {s.error ? ` · ${s.error}` : ""}
-                </p>
-              </details>
+              {s.error && <details>
+                <summary>Technical details</summary>
+                <p data-l10n="off">{`${s.stage} · ${s.error}`}</p>
+              </details>}
               <div className="inline-actions">
                 {["Discovering", "Processing"].includes(s.state) && (
                   <>
@@ -346,13 +431,17 @@ function Scans() {
                 )}
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </>
   );
 }
 
+function jobLabel(kind: string) {
+  return kind === "ArtworkEnrichment" ? "Artwork enrichment" : kind === "MetadataEnrichment" ? "Metadata enrichment" : kind;
+}
 function formatDuration(milliseconds: number) {
   const seconds = Math.max(0, Math.round(milliseconds / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -377,7 +466,7 @@ function History() {
     return () => controller.abort();
   }, [reloadVersion]);
   if (loadError && !scans) return <LoadFailure title="Scan history couldn’t be loaded" text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />;
-  if (!scans) return <Loading />;
+  if (!scans) return <Skeleton variant="rows" count={6} label="Loading scan history…" />;
   const finished = scans.filter((scan) =>
     ["Completed", "Failed", "Cancelled"].includes(scan.state),
   );
@@ -400,17 +489,14 @@ function History() {
           <article key={s.id}>
             <i />
             <span>
-              <b>
-                {libraries.find((library) => library.id === s.libraryId)?.name ?? "Removed library"} · {s.mode === "Deep" ? "Full" : s.mode} scan
-              </b>
+              <b>{`${libraries.find((library) => library.id === s.libraryId)?.name ?? "Removed library"} · ${scanModeLabel(s.mode)} scan`}</b>
               <small>
-                {s.state} · {s.itemsCompleted.toLocaleString()} files · {bytes(s.bytesCompleted)}
-                {s.startedAt && s.finishedAt
+                {`${s.state} · ${countOf(s.itemsCompleted, "file", "files")} · ${bytes(s.bytesCompleted)}${s.startedAt && s.finishedAt
                   ? ` · ${formatDuration(new Date(s.finishedAt).getTime() - new Date(s.startedAt).getTime())}`
-                  : ""}
+                  : ""}`}
               </small>
-              <small>{s.finishedAt ? new Date(s.finishedAt).toLocaleString() : "No finish time recorded"}</small>
-              {s.error && <small className="error">{s.error}</small>}
+              <small>{s.finishedAt ? formatDateTime(s.finishedAt) : "No finish time recorded"}</small>
+              {s.error && <small className="error" data-l10n="off">{s.error}</small>}
             </span>
           </article>
         ))}
@@ -495,7 +581,7 @@ function Snapshots() {
       ) : loadError ? (
         <div className="operation-load-warning" role="alert"><span><strong>Snapshot action failed.</strong> {loadError}</span><button className="secondary compact" onClick={() => setReloadVersion((value) => value + 1)}>Try again</button></div>
       ) : !items ? (
-        <Loading />
+        <Skeleton variant="rows" count={4} label="Loading snapshots…" />
       ) : !items.length ? (
         <Empty
           title="No snapshots yet"
@@ -506,10 +592,9 @@ function Snapshots() {
           {items.map((s) => (
             <article key={s.id}>
               <span>
-                <b>{s.name}</b>
+                <b data-l10n="off">{s.name}</b>
                 <small>
-                  {new Date(s.createdAt).toLocaleString()} ·{" "}
-                  {s.items.length.toLocaleString()} hashed files{s.items.length === 0 ? " · legacy empty snapshot (not usable as a baseline)" : ""}
+                  {`${formatDateTime(s.createdAt)} · ${countOf(s.items.length, "hashed file", "hashed files")}${s.items.length === 0 ? " · legacy empty snapshot (not usable as a baseline)" : ""}`}
                 </small>
               </span>
             </article>
@@ -520,6 +605,13 @@ function Snapshots() {
   );
 }
 function Exports() {
+  const [archive, setArchive] = useState<Status | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    // Optional context: without it the export options simply stay as they are.
+    api<Status>("/system/status", { signal: controller.signal }).then((next) => { if (!controller.signal.aborted) setArchive(next); }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -532,7 +624,7 @@ function Exports() {
         method: "POST",
         body: JSON.stringify({ format }),
       });
-      setMessage(`Created ${label}: ${result.fileName} · ${result.count.toLocaleString()} records`);
+      setMessage(`Created ${label}: ${result.fileName} · ${formatNumber(result.count)} records`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `${label} could not be created.`);
     } finally {
@@ -546,7 +638,7 @@ function Exports() {
     try {
       const result = await api<{ fileName: string; format: string; count: number; createdAt: string }>("/game-catalog/exports", { method: "POST", body: JSON.stringify({ format }) });
       await apiDownload(`/game-catalog/exports/${encodeURIComponent(result.fileName)}`, result.fileName);
-      setMessage(`Created and downloaded ${label}: ${result.count.toLocaleString()} games`);
+      setMessage(`Created and downloaded ${label}: ${formatNumber(result.count)} games`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `${label} could not be created.`);
     } finally { setBusy(null); }
@@ -555,6 +647,12 @@ function Exports() {
     <section className="export-options">
       <h2>Export your inventory</h2>
       <p>Create portable records without changing any source file.</p>
+      {archive && !archive.artifacts && !archive.games && <Empty
+        title="Nothing to export yet"
+        text="Exports describe what a scan has found. Add a library and run a scan first; an export made now would be empty."
+        action={<a className="button primary" href="#Activity?view=scans">Open scans</a>}
+        visual="activity"
+      />}
       {[
         ["json", "Inventory JSON"],
         ["csv", "Inventory CSV"],
@@ -573,7 +671,7 @@ function Exports() {
         </button>
       ))}
       <h3>Portable game catalog</h3>
-      <p>Exports include cached metadata and personal library context. EmulationStation and Pegasus paths use non-executable <code>ludarium://</code> identifiers because source files remain read-only and are never silently matched by title.</p>
+      <p>{"Exports include cached metadata and personal library context. EmulationStation and Pegasus paths use non-executable ludarium:// identifiers because source files remain read-only and are never silently matched by title."}</p>
       {[
         ["json", "Complete Ludarium catalog"],
         ["emulationstation", "EmulationStation metadata"],
@@ -584,11 +682,7 @@ function Exports() {
           <strong>{busy === `catalog-${format}` ? "Creating…" : "Create & download"}</strong>
         </button>
       ))}
-      {message && (
-        <p className="notice" role="status">
-          {message}
-        </p>
-      )}
+      <LiveRegion>{message && <p className="notice">{message}</p>}</LiveRegion>
       {error && <p className="error" role="alert">{error}</p>}
     </section>
   );

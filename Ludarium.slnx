@@ -5,7 +5,6 @@
     <Project Path="src/Ludarium.Domain/Ludarium.Domain.csproj" />
     <Project Path="src/Ludarium.HealthCheck/Ludarium.HealthCheck.csproj" />
     <Project Path="src/Ludarium.Infrastructure/Ludarium.Infrastructure.csproj" />
-    <Project Path="src/Ludarium.Worker/Ludarium.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Ludarium.ArchitectureTests/Ludarium.ArchitectureTests.csproj" />

@@ -49,7 +49,10 @@ public sealed class PostgresStoreTests
                 value => Assert.Equal(21, value), value => Assert.Equal(22, value),
                 value => Assert.Equal(23, value), value => Assert.Equal(24, value),
                 value => Assert.Equal(25, value), value => Assert.Equal(26, value),
-                value => Assert.Equal(27, value));
+                value => Assert.Equal(27, value), value => Assert.Equal(28, value),
+                value => Assert.Equal(29, value),
+                value => Assert.Equal(30, value),
+                value => Assert.Equal(31, value));
         }
 
         var firmware = new FirmwareAsset(Guid.NewGuid(), "psx", "bios", FirmwareAssetKind.Bios,
@@ -434,7 +437,15 @@ public sealed class PostgresStoreTests
 
         var queuedJob = await store.EnqueueJobAsync("Synthetic", "{}", "synthetic-job", CancellationToken.None);
         Assert.Equal(queuedJob.Id, (await store.EnqueueJobAsync("Synthetic", "{}", "synthetic-job", CancellationToken.None)).Id);
-        var leasedJob = Assert.IsType<BackgroundJob>(await store.LeaseJobAsync("integration-worker", TimeSpan.FromMinutes(1), CancellationToken.None));
+        // scheduled_at comes from the test host's clock while leasing compares it with the database's now();
+        // a container VM a moment behind the host would otherwise see the job as not yet due.
+        BackgroundJob? lease = null;
+        for (var attempt = 0; lease is null && attempt < 50; attempt++)
+        {
+            lease = await store.LeaseJobAsync("integration-worker", TimeSpan.FromMinutes(1), CancellationToken.None);
+            if (lease is null) await Task.Delay(100);
+        }
+        var leasedJob = Assert.IsType<BackgroundJob>(lease);
         Assert.Equal(JobState.Leased, leasedJob.State);
         await store.UpdateJobAsync(leasedJob with { State = JobState.Completed, LeaseOwner = null, LeaseUntil = null }, CancellationToken.None);
         Assert.Contains(await store.ListJobsAsync(CancellationToken.None), item => item.Id == queuedJob.Id && item.State == JobState.Completed);
@@ -524,10 +535,12 @@ public sealed class PostgresStoreTests
         var restoredPlatformArtifact = Assert.IsType<ArtifactDetails>(await store.GetArtifactDetailsAsync(artifact.Id, CancellationToken.None));
         Assert.Equal("nes", restoredPlatformArtifact.Artifact.Platform);
         Assert.DoesNotContain(restoredPlatformArtifact.Evidence, item => item.Kind == "review.bulk-action" && item.Value == "platform:ps5");
-        var exclusionOperation = await store.ApplyReviewGroupActionAsync(artifactGroup.ReviewIds, (int)artifactGroup.Count,
-            ReviewBulkAction.ExcludeFolderPattern, null, artifactGroup.PathPattern, "integration-test", CancellationToken.None);
-        Assert.Contains("roms/nes/**", (await store.GetLibraryAsync(library.Id, CancellationToken.None))!.Exclusions!);
-        await store.UndoReviewOperationAsync(exclusionOperation.Id, "integration-test", CancellationToken.None);
+        // roms/nes holds other present artifacts besides the previewed one; excluding it would make the
+        // next scan report them missing, so the exclusion is refused and nothing changes.
+        var refusedExclusion = await Assert.ThrowsAsync<FolderExclusionConflictException>(() => store.ApplyReviewGroupActionAsync(
+            artifactGroup.ReviewIds, (int)artifactGroup.Count, ReviewBulkAction.ExcludeFolderPattern, null, artifactGroup.PathPattern,
+            "integration-test", CancellationToken.None));
+        Assert.True(refusedExclusion.Preview.PresentArtifacts > refusedExclusion.Preview.PreviewedArtifacts);
         Assert.Empty((await store.GetLibraryAsync(library.Id, CancellationToken.None))!.Exclusions ?? []);
         var resolution = await store.ResolveReviewAsync(review.Id, "accepted", "integration-test", CancellationToken.None);
         Assert.Contains(await store.ListReviewsAsync(CancellationToken.None), item => item.Id == review.Id && item.State == ReviewState.Resolved);

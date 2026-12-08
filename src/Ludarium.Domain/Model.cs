@@ -7,7 +7,7 @@ public enum ScanState { Queued, Verifying, Discovering, Processing, Paused, Canc
 public enum ArtifactState { Present, Missing, LibraryUnavailable, Ignored, Superseded }
 public enum MediaType { Rom, DiscDescriptor, DiscImage, Archive, WindowsPackage, Document, SupportFile, Unknown }
 public enum Confidence { None, Low, Medium, High, Deterministic }
-public enum BundleKind { SingleRom, CueBin, MultiDisc, WindowsInstaller, ArchiveGroup }
+public enum BundleKind { SingleRom, CueBin, MultiDisc, WindowsInstaller, ArchiveGroup, ExtractedTitle }
 public enum BundleState { Complete, CompleteWithWarnings, Incomplete, Ambiguous, Unverified }
 public enum ReviewState { Open, Deferred, Resolved }
 public enum ReviewBulkAction { ClassifySupportContent, AcceptPlatform, ExcludeFolderPattern }
@@ -162,7 +162,7 @@ public sealed record GameDataRevision(Guid Id, Guid EntryId, int Sequence, strin
 public sealed record GameDataItem(GameDataEntry Entry, GameDataRevision CurrentRevision);
 public sealed record GameDataSummary(long Saves, long SaveStates, long Revisions, long Bytes);
 public sealed record BrowserPlayCandidate(Guid GameId, Guid ArtifactId, string GameTitle, string Platform,
-    string RelativePath, long Size, string? Sha256, bool SourceReadOnly);
+    string RelativePath, long Size, string? Sha256, bool SourceReadOnly, string? SetIdentity = null);
 public sealed record BrowserPlayCapability(Guid GameId, bool Available, BrowserPlayState State,
     string Message, string? Platform = null, string? Emulator = null, string? Core = null,
     bool DesktopRecommended = false, DateTimeOffset? CheckedAt = null, bool AutomaticRestore = false);

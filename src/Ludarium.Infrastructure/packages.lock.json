@@ -26,26 +26,26 @@
       },
       "OpenMcdf": {
         "type": "Transitive",
-        "resolved": "3.2.0",
-        "contentHash": "n/iojS7V77YjM6IBbXaP0ZI8EELhJ2j6XRjx9NxMyUtjcM4a0yr0fWqO1y7lgd3CgYwnDugaKlO9c7Os8VxNtg=="
+        "resolved": "3.3.0",
+        "contentHash": "a7lcs+yTDzPRRS82KMmU/eVCMKbJrDStD1Yt+6RRZIsDxU006IdxEVkmMLvxt2hB5YS3Imfcxrdwywtv29ogjw=="
       },
       "SharpCompress": {
         "type": "Transitive",
-        "resolved": "0.50.4",
-        "contentHash": "/hxjUR7DEX6mky8/LQXyrnrKioOL6D6veAID1EZpro+q4s02x5dHEYBV3qjEN6lDYYilDoQQ76BcmQj+lRx51w=="
+        "resolved": "0.50.7",
+        "contentHash": "amxjOlPKUFb33ohAVahPCCBHLtToYOOb6JGyM40q8DnT6KYoBLW1TtW6uLEXbv40S7ej6ikf6VmAXGBaFL6Klg=="
       },
       "System.IO.Hashing": {
         "type": "Transitive",
-        "resolved": "10.0.11",
-        "contentHash": "OzKDcIRkeNJeC8qAsbn8yJXnfTLP1dtkWILe+T56Gf/z+IkAASi7sMqLqJQat08j5z/mRN5xVtoAwbkMNMoBUQ=="
+        "resolved": "10.0.15",
+        "contentHash": "8dyz8adVemyDILwoEFTCq2NsB6XgqOgVHbnv0XgnttQac76XUR3S5L2qcIkJJqOw97mjQttCTWccyk4DKtfm3Q=="
       },
       "ludarium.application": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Domain": "[1.0.0, )",
-          "OpenMcdf": "[3.2.0, )",
-          "SharpCompress": "[0.50.4, )",
-          "System.IO.Hashing": "[10.0.11, )"
+          "Ludarium.Domain": "[0.4.47-rc.1, )",
+          "OpenMcdf": "[3.3.0, )",
+          "SharpCompress": "[0.50.7, )",
+          "System.IO.Hashing": "[10.0.15, )"
         }
       },
       "ludarium.domain": {

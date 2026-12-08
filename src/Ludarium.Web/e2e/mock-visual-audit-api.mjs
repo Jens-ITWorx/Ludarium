@@ -66,6 +66,10 @@ createServer((request, response) => {
   if (path === "/system/status") return json(response, status);
   if (path === "/system/health") return json(response, { critical: 0, warning: 1, notice: 1, unknown: 1, missing: 1, incompleteBundles: 1, recentFindings: [] });
   if (path === "/platforms") return json(response, platforms);
+  if (path === "/system/settings") return json(response, {
+    reviewRetentionDays: 365, auditRetentionDays: 365, exportRetentionDays: 30, defaultPageSize: 48,
+    defaultScanMode: "Quick", version: 1, updatedAt: now,
+  });
   if (path === "/wishlist/summary") return json(response, { total: wishlistItems.length, highPriority: 1, upcoming: 0, priceDrops: 1 });
   if (path === "/wishlist") return json(response, { items: wishlistItems, pageNumber: 1, pageSize: 24, total: wishlistItems.length });
   if (/^\/wishlist\/[^/]+\/artwork$/.test(path)) return json(response, null, 404);
@@ -110,7 +114,12 @@ createServer((request, response) => {
     return json(response, { items: [item], page: 1, pageSize: 200, total: 1 });
   }
   if (path === "/review-groups") return json(response, [group(url.searchParams.get("state") ?? "Open")]);
-  if (request.method === "POST" && ["/review-groups/defer", "/review-groups/reopen", "/review-groups/apply"].includes(path)) return json(response, { id: "30000000-0000-0000-0000-000000000001" });
+  // The paged, filtered group search Attention reads since 0.4: one page holding the single group.
+  if (path === "/review-group-items") {
+    const items = [group(url.searchParams.get("state") ?? "Open")];
+    return json(response, { items, page: Number(url.searchParams.get("page") ?? 1), pageSize: Number(url.searchParams.get("pageSize") ?? 50), total: items.length });
+  }
+  if (request.method === "POST" && ["/review-groups/resolve", "/review-groups/defer", "/review-groups/reopen", "/review-groups/apply"].includes(path)) return json(response, { id: "30000000-0000-0000-0000-000000000001" });
   if (request.method === "POST" && (/^\/review-items\/.+\/(?:defer|reopen)$/.test(path) || /^\/review-operations\/.+\/undo$/.test(path))) return json(response, {});
   return json(response, []);
 }).listen(port, "127.0.0.1", () => console.log(`Visual audit API listening on http://127.0.0.1:${port}`));

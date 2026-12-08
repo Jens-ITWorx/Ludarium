@@ -7,8 +7,8 @@ services:
       dockerfile: Dockerfile.unraid
       args:
         LUDARIUM_SOURCE_REVISION: ${GITEA_COMMIT_SHA:-local}
-        LUDARIUM_RELEASE_VERSION: ${LUDARIUM_RELEASE_VERSION:-0.4.19-rc.8}
-    image: ${LUDARIUM_IMAGE:-ludarium/ludarium:0.4.19-rc.8}
+        LUDARIUM_RELEASE_VERSION: ${LUDARIUM_RELEASE_VERSION:-0.4.47-rc.1}
+    image: ${LUDARIUM_IMAGE:-ludarium/ludarium:0.4.47-rc.1}
     environment:
       ConnectionStrings__Ludarium: Host=127.0.0.1;Database=ludarium;Username=ludarium;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD};GSS Encryption Mode=Disable
       LUDARIUM_ADMIN_TOKEN: ${LUDARIUM_ADMIN_TOKEN:?set LUDARIUM_ADMIN_TOKEN}
@@ -24,6 +24,8 @@ services:
       RETROACHIEVEMENTS_API_KEY: ${RETROACHIEVEMENTS_API_KEY:-}
       RETROACHIEVEMENTS_USERNAME: ${RETROACHIEVEMENTS_USERNAME:-}
       BROWSERPLAY_MAX_SESSIONS: ${BROWSERPLAY_MAX_SESSIONS:-2}
+      LUDARIUM_NATIVE_SESSION_STATE_ROOT: /app/data/native-player-sessions
+      LUDARIUM_BACKUP_PATH: /app/backups
       POSTGRES_DB: ludarium
       POSTGRES_USER: ludarium
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
@@ -33,14 +35,17 @@ services:
     ports: ["${LUDARIUM_HTTP_PORT:-1230}:8734"]
     labels:
       net.unraid.docker.webui: "${LUDARIUM_PUBLIC_URL:-http://[IP]:[PORT:1230]/}"
-      net.unraid.docker.icon: "/boot/config/plugins/dockerMan/images/Ludarium-icon.svg"
+      net.unraid.docker.icon: "/boot/config/plugins/dockerMan/images/Ludarium-icon.png"
       net.unraid.docker.managed: "dockerman"
       net.unraid.docker.shell: ""
     volumes:
-      - ${LUDARIUM_DATA_ROOT:-./data}/app:/app/data:rw
-      - ${LUDARIUM_DATA_ROOT:-./data}/cache:/app/cache:rw
-      - ${LUDARIUM_DATA_ROOT:-./data}/exports:/app/exports:rw
-      - ${LUDARIUM_DATA_ROOT:-./data}/postgres:/var/lib/postgresql/data:rw
+      # Data lives outside the source checkout (ADR 0085); the app refuses to start on deploy/data.
+      - ${LUDARIUM_DATA_ROOT:?set LUDARIUM_DATA_ROOT to a data directory outside the source checkout}/app:/app/data:rw
+      - ${LUDARIUM_DATA_ROOT}/cache:/app/cache:rw
+      - ${LUDARIUM_DATA_ROOT}/exports:/app/exports:rw
+      # Scheduled catalog backups. Point LUDARIUM_BACKUP_ROOT at another pool or disk where you can.
+      - ${LUDARIUM_BACKUP_ROOT:-${LUDARIUM_DATA_ROOT}/backups}:/app/backups:rw
+      - ${LUDARIUM_DATA_ROOT}/postgres:/var/lib/postgresql/data:rw
       - ${GAMES_LIBRARY:-./fixtures/games}:/library/games:ro
       - ${PS4_LIBRARY:-./fixtures/ps4}:/library/ps4:ro
       - ${PS5_LIBRARY:-./fixtures/ps5}:/library/ps5:ro
@@ -49,4 +54,19 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
     security_opt: [no-new-privileges:true]
+    # Runtime governance for a shared host. Steady state is about 220 MiB; the limit leaves room for
+    # scans, PostgreSQL shared_buffers (256MB) and work_mem. shm_size covers PostgreSQL's dynamic
+    # shared memory for parallel queries.
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 512
+    shm_size: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    # The entrypoint stops the API (up to 25 s), then PostgreSQL with a fast shutdown (up to 35 s);
+    # Docker must not SIGKILL the container before that sequence completes.
+    stop_grace_period: 90s
     restart: unless-stopped

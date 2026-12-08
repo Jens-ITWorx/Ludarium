@@ -152,6 +152,41 @@ public sealed class BrowserPlayPolicyTests
     }
 
     [Fact]
+    public void IdenticalCopiesOfOneDiscAreNotAChoice()
+    {
+        var gameId = Guid.NewGuid();
+        var second = Candidate(gameId, "roms/psx/Game/Game (USA)/Game.cue", 87) with { SetIdentity = "same" };
+        var first = Candidate(gameId, "roms/psx/Game (USA)/Game.cue", 87) with { SetIdentity = "same" };
+
+        Assert.Same(first, BrowserPlayPolicy.SelectCandidate([second, first]));
+    }
+
+    [Fact]
+    public void TheSameRomInTwoFoldersIsNotAChoice()
+    {
+        var gameId = Guid.NewGuid();
+        var hash = new string('a', 64);
+        var second = Candidate(gameId, "roms/nds/B/Game.nds", 16) with { Sha256 = hash };
+        var first = Candidate(gameId, "roms/nds/A/Game.nds", 16) with { Sha256 = hash };
+
+        Assert.Same(first, BrowserPlayPolicy.SelectCandidate([second, first]));
+        Assert.Null(BrowserPlayPolicy.SelectCandidate([second, first with { Sha256 = new string('b', 64) }]));
+        Assert.Null(BrowserPlayPolicy.SelectCandidate([second with { Sha256 = null }, first with { Sha256 = null }]));
+    }
+
+    [Fact]
+    public void CopiesThatCannotBeProvenEqualStayUnresolvable()
+    {
+        var gameId = Guid.NewGuid();
+        var one = Candidate(gameId, "roms/psx/A/Game.cue", 87);
+        var two = Candidate(gameId, "roms/psx/B/Game.cue", 87);
+
+        Assert.Null(BrowserPlayPolicy.SelectCandidate([one with { SetIdentity = "a" }, two with { SetIdentity = "b" }]));
+        Assert.Null(BrowserPlayPolicy.SelectCandidate([one with { SetIdentity = "a" }, two]));
+        Assert.Null(BrowserPlayPolicy.SelectCandidate([one, two]));
+    }
+
+    [Fact]
     public void TwoSheetsOrTwoDiscsStayUnresolvable()
     {
         var gameId = Guid.NewGuid();
@@ -210,7 +245,7 @@ public sealed class BrowserPlayPolicyTests
         var gameId = Guid.NewGuid();
         var qualified = BrowserPlayPolicy.Evaluate(Candidate(gameId, "roms/psx/Game/Game.chd", 500_000_000),
             true, true, DateTimeOffset.UnixEpoch);
-        var candidate = BrowserPlayPolicy.Evaluate(Candidate(gameId, "roms/psx/Game/Game.cue", 512),
+        var candidate = BrowserPlayPolicy.Evaluate(Candidate(gameId, "roms/psx/Game/Game.m3u", 512),
             true, true, DateTimeOffset.UnixEpoch);
         var unknown = BrowserPlayPolicy.Evaluate(Candidate(gameId, "roms/psx/Game/Game.rar", 512),
             true, true, DateTimeOffset.UnixEpoch);
@@ -245,8 +280,18 @@ public sealed class BrowserPlayPolicyTests
     }
 
     [Theory]
-    [InlineData("snes", ".sfc", ".smc")]
+    [InlineData("snes", ".smc")]
+    [InlineData("psx", ".cue")]
+    public void FormatsThatPassedTheLiveGateArePlayable(string platform, string extension)
+    {
+        Assert.True(BrowserPlayPolicy.GetPlatform(platform)!.IsQualified(extension));
+        Assert.True(BrowserPlayPolicy.Evaluate(Candidate(Guid.NewGuid(), $"roms/{platform}/Fixture/Game{extension}", 64 * 1024),
+            true, true, DateTimeOffset.UnixEpoch).Available);
+    }
+
+    [Theory]
     [InlineData("psx", ".chd", ".pbp")]
+    [InlineData("psx", ".chd", ".m3u")]
     [InlineData("psp", ".pbp", ".iso")]
     [InlineData("psp", ".pbp", ".cso")]
     [InlineData("genesis", ".md", ".gen")]

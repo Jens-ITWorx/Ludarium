@@ -51,9 +51,36 @@ public sealed class AnalysisTests
     [InlineData("Crash Team Racing [U] [SCUS-94426]", "Crash Team Racing")]
     [InlineData("Burnout Legends", "Burnout Legends")]
     [InlineData("The Darkness", "The Darkness")]
+    [InlineData("Super Racer (U) (V1 1) [!]", "Super Racer")]
+    [InlineData("Super Racer (U) (V1.1) [!].nes", "Super Racer")]
+    [InlineData("Pocket Monsters Blue (J) [b1]", "Pocket Monsters Blue")]
+    [InlineData("Puzzle Quest (E) [h1C]", "Puzzle Quest")]
+    [InlineData("Dragon Tale (J) [T+Eng1 0]", "Dragon Tale")]
+    [InlineData("Color Blocks (JUE) [C][!]", "Color Blocks")]
+    [InlineData("Kart Race (USA) [!]", "Kart Race")]
+    [InlineData("Tower Builder USA NDS-XPA", "Tower Builder")]
+    [InlineData("Velocity Heroes USA PSV", "Velocity Heroes")]
+    [InlineData("Storm Riders v1 120 000 PS5-PPSA15388", "Storm Riders")]
+    [InlineData("Night Drive EUR MULTI5 PSP-ABSTRAKT", "Night Drive")]
+    // Titles that merely end in a letter or word are left alone.
+    [InlineData("Final Mission (Part A)", "Final Mission (Part A)")]
+    [InlineData("Area 51", "Area 51")]
+    [InlineData("Team USA Basketball", "Team USA Basketball")]
+    [InlineData("Street Hero [Special]", "Street Hero [Special]")]
     public void CanonicalTitlesRemovePackagingNoise(string raw, string expected)
     {
         Assert.Equal(expected, LibraryContentPolicy.CanonicalGameTitle(raw));
+    }
+
+    [Theory]
+    [InlineData("Crash Racer™", "crash racer")]
+    [InlineData("Crash  Racer® ", "crash racer")]
+    [InlineData("© Crash Racer", "crash racer")]
+    public void TitleMatchKeysFoldTrademarkSignsCaseAndSpacing(string title, string key)
+    {
+        Assert.Equal(key, LibraryContentPolicy.TitleMatchKey(title));
+        // Different games keep different keys.
+        Assert.NotEqual(LibraryContentPolicy.TitleMatchKey("Crash Racer 2"), LibraryContentPolicy.TitleMatchKey(title));
     }
 
     [Fact]
@@ -199,6 +226,68 @@ public sealed class AnalysisTests
         Assert.Equal("switch", misplaced.Platform);
         Assert.Contains(misplaced.Evidence, item => item.Kind == "platform.conflict" &&
             item.Value == "directory:ps2;signature:switch");
+    }
+
+    [Theory]
+    [InlineData("Games", "/mnt/games", "roms/switch 2/Mario Kart World.nsp")]
+    [InlineData("Games", "/mnt/games", "roms/switch2/Mario Kart World.nsp")]
+    [InlineData("switch 2", "/mnt/user/Media/Games/roms/switch 2", "Mario Kart World.nsp")]
+    public void ASwitch2FolderNamesItsPlatform(string libraryName, string libraryPath, string relativePath) =>
+        Assert.Equal("switch2", ArtifactAnalysis.InferPlatformHint(libraryName, libraryPath, relativePath));
+
+    [Fact]
+    public void ASwitchContainerInASwitch2FolderIsASwitch2GameWithoutAConflict()
+    {
+        // ADR 0099: Switch 2 games use the same NSP/XCI containers, so the folder decides between the two.
+        var nsp = ArtifactAnalysis.Classify("roms/switch 2/Mario Kart World.nsp", [0x50, 0x46, 0x53, 0x30], "switch2");
+        var xciHeader = new byte[0x104];
+        "HEAD"u8.CopyTo(xciHeader.AsSpan(0x100));
+        var xci = ArtifactAnalysis.Classify("roms/switch 2/Donkey Kong Bananza.xci", xciHeader, "switch2");
+
+        foreach (var result in new[] { nsp, xci })
+        {
+            Assert.Equal("switch2", result.Platform);
+            Assert.Equal(Confidence.Deterministic, result.Confidence);
+            Assert.DoesNotContain(result.Evidence, item => item.Kind == "platform.conflict");
+            Assert.Contains(result.Evidence, item => item.Kind == "platform.family" && item.Value == "switch:switch2");
+        }
+    }
+
+    [Fact]
+    public void AnEglantineNupBundleIsASwitch2GameByItsSignature()
+    {
+        // The first bytes of a real NUP bundle (Eglantine's base-plus-updates format): "NUP" and version 1.
+        byte[] header = [0x4e, 0x55, 0x50, 0x01, 0x80, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00];
+
+        var inFolder = ArtifactAnalysis.Classify("roms/switch 2/Zelda [0400486024DEC000][v131072].nup", header, "switch2");
+        var elsewhere = ArtifactAnalysis.Classify("roms/switch/Zelda [0400486024DEC000][v131072].nup", header, "switch");
+
+        foreach (var result in new[] { inFolder, elsewhere })
+        {
+            Assert.Equal("switch2", result.Platform);
+            Assert.Equal(MediaType.DiscImage, result.MediaType);
+            Assert.Equal(Confidence.Deterministic, result.Confidence);
+            Assert.Contains(result.Evidence, item => item.Kind == "signature" && item.Value == "Eglantine NUP");
+        }
+    }
+
+    [Fact]
+    public void ANupNameWithoutTheSignatureIsNotTrusted()
+    {
+        var result = ArtifactAnalysis.Classify("roms/switch 2/fake.nup", [0x50, 0x4b, 0x03, 0x04], "switch2");
+
+        Assert.DoesNotContain(result.Evidence, item => item.Value == "Eglantine NUP");
+    }
+
+    [Fact]
+    public void ASwitch2FolderDoesNotClaimFilesOfAnotherFamily()
+    {
+        var header = new byte[0x8008];
+        "CD001"u8.CopyTo(header.AsSpan(0x8001));
+
+        var result = ArtifactAnalysis.Classify("roms/switch 2/stray.iso", header, "switch2");
+
+        Assert.NotEqual("switch2", result.Platform);
     }
 
     [Theory]

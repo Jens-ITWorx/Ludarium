@@ -18,6 +18,7 @@ import hmac
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import tarfile
@@ -104,6 +105,33 @@ def desktop_display(process_name):
                     if display[1:].isdigit():
                         return display
     except (OSError, subprocess.SubprocessError):
+        pass
+
+    # No emulator runs between sessions any more, so the compositor's Xwayland is asked next: it
+    # names its own display on its command line, and that stays right after a container restart.
+    try:
+        xwayland = subprocess.run(
+            ["/usr/bin/pgrep", "-o", "-a", "-x", "Xwayland"], capture_output=True, text=True,
+            timeout=2, check=False)
+        if xwayland.returncode == 0:
+            for argument in xwayland.stdout.split()[2:]:
+                if argument.startswith(":") and argument[1:].isdigit():
+                    return argument
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    # labwc starts Xwayland only when an X11 client connects. Until then just its socket exists,
+    # beside sockets left by earlier container starts; the live one is the one that is listening.
+    try:
+        listening = subprocess.run(
+            ["/usr/bin/ss", "-xlH"], capture_output=True, text=True, timeout=2, check=False)
+        if listening.returncode == 0:
+            displays = {
+                int(match.group(1))
+                for match in re.finditer(r"@?/tmp/\.X11-unix/X(\d+)\b", listening.stdout)}
+            if len(displays) == 1:
+                return f":{displays.pop()}"
+    except (OSError, subprocess.SubprocessError, TypeError):
         pass
 
     sockets = []
