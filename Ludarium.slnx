@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ludarium.Api/Ludarium.Api.csproj" />
+    <Project Path="src/Ludarium.Application/Ludarium.Application.csproj" />
+    <Project Path="src/Ludarium.Domain/Ludarium.Domain.csproj" />
+    <Project Path="src/Ludarium.HealthCheck/Ludarium.HealthCheck.csproj" />
+    <Project Path="src/Ludarium.Infrastructure/Ludarium.Infrastructure.csproj" />
+    <Project Path="src/Ludarium.Worker/Ludarium.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ludarium.ArchitectureTests/Ludarium.ArchitectureTests.csproj" />
+    <Project Path="tests/Ludarium.E2E/Ludarium.E2E.csproj" />
+    <Project Path="tests/Ludarium.IntegrationTests/Ludarium.IntegrationTests.csproj" />
+    <Project Path="tests/Ludarium.UnitTests/Ludarium.UnitTests.csproj" />
+  </Folder>
+</Solution>

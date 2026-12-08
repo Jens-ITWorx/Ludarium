@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Ludarium browser player</title>
+    <style>
+      :root { color-scheme: dark; background: #07090d; font-family: Inter, system-ui, sans-serif; }
+      * { box-sizing: border-box; }
+      html, body, #game { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      #status { position: fixed; inset: 0; display: grid; place-content: center; gap: .65rem; padding: 2rem; text-align: center; background: radial-gradient(circle at 50% 35%, #17243a, #07090d 58%); z-index: 3; }
+      #status b { color: #f4f7fb; font-size: 1.05rem; }
+      #status span { color: #a8b3c4; max-width: 34rem; }
+      #status.error b { color: #ffb4ad; }
+    </style>
+  </head>
+  <body>
+    <main id="game" aria-label="Ludarium EmulatorJS player"></main>
+    <div id="status" role="status"><b>Preparing the isolated player…</b><span>The ROM is streamed from its read-only library only after this explicit play action.</span></div>
+    <script src="/player.js"></script>
+  </body>
+</html>

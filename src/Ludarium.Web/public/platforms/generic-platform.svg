@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 720" role="img" aria-label="Generic game platform">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#263957"/>
+      <stop offset="0.58" stop-color="#111b2b"/>
+      <stop offset="1" stop-color="#080d16"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#82a7ff" stop-opacity=".88"/>
+      <stop offset="1" stop-color="#59d9c8" stop-opacity=".45"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#body)" stroke="url(#edge)" stroke-width="8" d="M174 216 674 130l126 92v302L290 610 158 514V232z"/>
+  <path fill="#0b1320" stroke="#405b83" stroke-width="7" d="m290 309 402-67v193l-402 69z"/>
+  <path fill="none" stroke="#82a7ff" stroke-linecap="round" stroke-width="13" d="m334 390 236-39"/>
+  <circle cx="647" cy="333" r="17" fill="#59d9c8"/>
+  <path fill="#050910" d="m290 504 402-69 108 89-510 86z" opacity=".7"/>
+</svg>

@@ -1,0 +1,29 @@
+{
+  "ID": 1,
+  "Title": "Sonic the Hedgehog",
+  "ConsoleName": "Mega Drive",
+  "ImageBoxArt": "/Images/051872.png",
+  "Publisher": "Sega",
+  "Developer": "Sonic Team",
+  "Genre": "Platform",
+  "Released": "1991-06-23",
+  "Achievements": {
+    "9": {
+      "ID": 9,
+      "Title": "That Was Easy",
+      "Description": "Complete Green Hill Zone Act 1.",
+      "Points": 3,
+      "BadgeName": "250336",
+      "DateEarnedHardcore": "2026-01-02 12:30:00"
+    },
+    "10": {
+      "ID": 10,
+      "Title": "Marble Master",
+      "Description": "Complete Marble Zone.",
+      "Points": 5,
+      "BadgeName": "250337"
+    }
+  },
+  "NumAwardedToUser": 1,
+  "NumAchievements": 2
+}
