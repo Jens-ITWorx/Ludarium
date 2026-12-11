@@ -14,7 +14,7 @@ The production container is expected to have a read-only root filesystem, `CapDr
 
 - **Configuration first.** Before PostgreSQL starts, the entrypoint runs `Ludarium.Api.dll --validate-config` (the same connection-string and administrator-token checks the API runs at startup, without any database access). A rejected configuration exits with code `78` and the message "Ludarium configuration is invalid ... PostgreSQL was not started"; fix `deploy.env`/`.env` and redeploy instead of waiting for a crash loop.
 - **Database exposure.** PostgreSQL is started with `listen_addresses=127.0.0.1`, and `pg_hba.conf` is rewritten on every start to allow only the local socket and `127.0.0.1`/`::1`. The authentication methods already used for the socket and loopback are preserved, so the API login and `docker exec Ludarium pg_dump` keep working; the inherited `host all all all scram-sha-256` rule from older data directories is removed. Sibling containers cannot reach the database.
-- **Shared-host sizing.** PostgreSQL runs with `max_connections=64`, `shared_buffers=256MB`, `work_mem=8MB`, `log_min_duration_statement=1000` and `log_autovacuum_min_duration=1000`. The API pool (`MaxPoolSize=50`) stays below `max_connections`.
+- **Shared-host sizing.** PostgreSQL runs with `max_connections=64`, `shared_buffers=256MB`, `work_mem=8MB`, `log_min_duration_statement=1000` and `log_autovacuum_min_duration=1000`. The API pool uses at most 32 connections.
 - **Shutdown order.** On `docker stop` the API receives SIGTERM and gets up to 25 seconds; PostgreSQL then receives a fast shutdown (SIGINT) and gets up to 30 seconds, followed by an immediate shutdown and only then SIGKILL. A clean stop logs `database system is shut down`, and the next start must not report `not properly shut down`. Compose sets `stop_grace_period: 90s` and the Unraid templates pass `--stop-timeout=90`; do not lower them.
 - **Resource limits.** Compose limits Ludarium to `mem_limit: 3g` (steady state is about 220 MiB), `cpus: 2`, `pids_limit: 512` and `shm_size: 256m`, with rotated `json-file` logs (10 MB x 5). The Unraid templates carry the same limits in `ExtraParams`.
 - **Health.** The image health check calls `/health/ready` every 30 seconds with a 10-second timeout, a 300-second start period and a 5-second start interval. Readiness requires a reachable database, a compatible schema and a writable `/app/data`. A schema is compatible when it lies between `PostgresStore.MinimumCompatibleSchemaVersion` and `CurrentSchemaVersion`, or when the newer release that migrated it recorded this release as compatible; a rollback after a purely additive migration therefore becomes healthy, while one after a breaking migration stays unready.
@@ -29,7 +29,7 @@ Copy `deploy/unraid/Ludarium-icon.png` to `/boot/config/plugins/dockerMan/images
 
 1. Copy `deploy/.env.example` to an operator-owned, untracked `deploy/.env`.
 2. Replace `POSTGRES_PASSWORD` and `LUDARIUM_ADMIN_TOKEN` with independent high-entropy values. Production rejects placeholder/short administrator tokens.
-3. Set `GAMES_LIBRARY`, `PS4_LIBRARY` and `PS5_LIBRARY`. Do not remove their `:ro` mappings.
+3. Set `GAMES_LIBRARY`, `PS4_LIBRARY` and `PS5_LIBRARY` to existing directories on the Docker host. Compose mounts each one read-only and refuses to create a directory at a mistyped path. For an unused slot, explicitly choose an existing empty directory.
 4. Set `PUID`/`PGID` to a numeric identity that may read the libraries and own Ludarium appdata.
 5. Set `LUDARIUM_DATA_ROOT` to an absolute directory **outside** the source checkout (for example `/mnt/user/appdata/ludarium/data`) and check it with `sh deploy/verify-data-root.sh "$LUDARIUM_DATA_ROOT"`. Ludarium refuses to start on the checkout's own `deploy/data` (ADR 0085).
 6. From `deploy/`, build and start the stack:
@@ -39,7 +39,7 @@ release="$(tr -d '\r\n' < ../VERSION)"
 export LUDARIUM_RELEASE_VERSION="$release"
 export LUDARIUM_IMAGE="ludarium/ludarium:$release"
 docker compose build --pull
-docker compose up -d
+docker compose up -d --wait
 ```
 
 Wait for `/health/ready` and Docker health to become healthy before starting any scan. Add `/library/games`, `/library/ps4` and `/library/ps5` in Settings and verify every source. A writable or unverifiable source remains fail-closed.
@@ -64,7 +64,7 @@ The plaintext capability token is never persisted. This allows a valid native-pl
 
 ### Switch
 
-Combine `compose.yml` and `compose.switch.yml` only after configuring the required `SWITCH_*` secrets, certificate pin, appdata path and read-only game source. Operator-owned production keys stay in the firmware/key vault and are provisioned only into app-owned sidecar state. Missing keys, missing base title, ambiguity, writable source or unavailable runtime remain fail-closed.
+Combine `compose.yml` and `compose.switch.yml` after configuring the required `SWITCH_*` secrets, certificate pin, appdata path and existing read-only game source. The overlay also needs the external `ludarium-sidecars` network. For an installation using only Eden, create it once with `docker network create ludarium-sidecars` if it does not yet exist. Operator-owned production keys stay in the firmware/key vault and are provisioned only into app-owned sidecar state.
 
 ```sh
 docker compose -f compose.yml -f compose.switch.yml up -d
@@ -75,10 +75,10 @@ docker compose -f compose.yml -f compose.switch.yml up -d
 Configure isolated Dolphin appdata, both read-only source roots, independent remote credentials/control token, TLS certificate pin and a deterministic qualified fixture digest before enabling exact-title play.
 
 ```sh
-COMPOSE_PROFILES=dolphin docker compose -f compose.yml -f compose.switch.yml up -d
+LUDARIUM_DEPLOY_ENV="$PWD/.env" sh sidecars-up.sh
 ```
 
-Do not invent `DOLPHIN_FIXTURE_SHA256`: it is evidence that one exact fixture completed the live launch/save-state gate, not a generic compatibility switch.
+Run this from `deploy/` after building the sidecar image and setting `SIDECAR_PROFILES` in the environment file. Include `dolphin` and every existing profile you intend to keep running. Switch 2 uses `switch2` in the same list. The helper reconciles the whole sidecar project and creates its shared network. The main application reads player settings from `compose.switch.yml`. Set `DOLPHIN_FIXTURE_SHA256` to the exact fixture digest produced by the live launch and savestate gate.
 
 ## Reverse proxy and rate limiting
 
@@ -111,7 +111,7 @@ The candidate gate must verify isolated appdata/network/container identity, sche
 
 ## Production promotion
 
-Production is promoted only by the protected Gitea workflow after the exact master SHA passes full validation. The deployment job:
+Production promotion uses the protected Gitea `main` branch and its deployment controller after the candidate revision passes full validation. The promotion requires the following evidence:
 
 1. verifies repository/SHA and deploy-runner contract;
 2. refuses promotion if `gitea-deploy-control` or the production database is unavailable;
@@ -132,7 +132,3 @@ The Compose file mounts `${LUDARIUM_BACKUP_ROOT:-${LUDARIUM_DATA_ROOT}/backups}`
 Before any manual maintenance window, create a custom-format PostgreSQL dump and retain the exact previous image digest. A rollback requires the matching prior application image **and** its matching pre-upgrade database dump; do not run an older application against a newer schema unless a compatibility statement explicitly permits it. The readiness check enforces that statement: releases record their `MinimumCompatibleSchemaVersion` in the database, and an older release reports ready only when that value permits it.
 
 Game libraries are not part of the database/appdata backup and must remain untouched. Candidate cleanup is deliberately separate from production cleanup and must never target `/mnt/user/appdata`, `/mnt/user/appdata/ludarium` or any configured library root.
-
-## Historical runbook
-
-The complete pre-rc.9 deployment runbook, including historical host-specific validation notes and earlier candidate examples, is retained unchanged at `docs/archive/DEPLOY_RUNBOOK_PRE_RC9.md`.

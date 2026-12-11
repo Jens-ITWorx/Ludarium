@@ -9,6 +9,7 @@
   history.replaceState(null, "", location.pathname + location.search);
 
   const fail = (message) => {
+    window.ludariumPlayerState("error");
     status.classList.add("error");
     status.replaceChildren();
     const title = document.createElement("b");
@@ -176,6 +177,7 @@
           document.body.dataset.restoredState = "true";
         }
         document.body.dataset.restoreComplete = "true";
+        window.ludariumPlayerState("ready");
         status.remove();
       } catch (error) {
         fail(error instanceof Error ? error.message : "Stored game data could not be restored safely.");

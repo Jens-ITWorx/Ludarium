@@ -59,17 +59,25 @@ export function href(page: PrimaryRoute, section?: string, id?: string) {
   return `#${page}${params.size ? `?${params}` : ""}`;
 }
 
-export function gameDetailsHref(id: string, platform?: string) {
+export function gameDetailsHref(id: string, platform?: string, playable = false) {
   const params = new URLSearchParams({ view: "games", id });
   if (platform && platform !== "all") params.set("platform", platform);
+  if (playable) params.set("playable", "true");
   return `#Library?${params}`;
 }
 
-export function openGameDetails(id: string, platform?: string) {
-  const target = gameDetailsHref(id, platform);
+export function openGameDetails(id: string, platform?: string, playable = false) {
+  openDetails(gameDetailsHref(id, platform, playable), "game");
+}
+
+export function openFileDetails(id: string, windows: boolean) {
+  openDetails(href("Library", windows ? "windows" : "files", id), "file");
+}
+
+function openDetails(target: string, kind: "game" | "file") {
   if (location.hash === target) return;
   history.pushState(
-    { ...history.state, ludariumOverlay: "game", ludariumOverlayFrom: location.hash || href("Home") },
+    { ...history.state, ludariumOverlay: kind, ludariumOverlayFrom: location.hash || href("Home") },
     "",
     target,
   );

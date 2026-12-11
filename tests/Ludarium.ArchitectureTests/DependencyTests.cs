@@ -119,6 +119,20 @@ public sealed class DependencyTests
         Assert.Matches(@"ConnectionIdleLifetime = (?:[1-5]\d|60),", injection);
     }
 
+    [Theory]
+    [InlineData("compose.yml", "/library/games")]
+    [InlineData("compose.yml", "/library/ps4")]
+    [InlineData("compose.yml", "/library/ps5")]
+    [InlineData("compose.switch.yml", "/games")]
+    [InlineData("compose.sidecars.yml", "/games")]
+    [InlineData("compose.sidecars.yml", "/games/gamecube")]
+    [InlineData("compose.sidecars.yml", "/games/wii")]
+    public void LibraryBindMountsRequireExistingReadOnlySources(string file, string target)
+    {
+        var compose = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "deploy", file)).ReplaceLineEndings("\n");
+        Assert.Contains($"target: {target}\n        read_only: true\n        bind:\n          create_host_path: false", compose, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ComposeGovernsLudariumResourcesOnASharedHost()
     {
@@ -204,7 +218,7 @@ public sealed class DependencyTests
         Assert.Contains("LC_ALL=C.UTF-8", dockerfile, StringComparison.Ordinal);
         Assert.Contains("POSTGRES_PACKAGE_VERSION=16.15-0ubuntu0.24.04.1", dockerfile, StringComparison.Ordinal);
         Assert.Contains("GOSU_PACKAGE_VERSION=1.17-1ubuntu0.24.04.3", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("LOCALES_PACKAGE_VERSION=2.39-0ubuntu8.9", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("LOCALES_PACKAGE_VERSION=2.39-0ubuntu8.12", dockerfile, StringComparison.Ordinal);
         Assert.Contains("locale-gen en_US.UTF-8", dockerfile, StringComparison.Ordinal);
         Assert.Contains("locale -a | grep -Fx 'en_US.utf8'", dockerfile, StringComparison.Ordinal);
         Assert.Contains("COPY --from=postgres-entrypoint /usr/local/bin/docker-entrypoint.sh", dockerfile, StringComparison.Ordinal);
@@ -380,7 +394,7 @@ public sealed class DependencyTests
 
         Assert.Contains("lscr.io/linuxserver/eden@sha256:f18ec24d55266daab9a440aba5fe3e9587494cf7a9aad63f93806efe4081be83",
             File.ReadAllText(Path.Combine(root, "Dockerfile.eden-controller")), StringComparison.Ordinal);
-        // The deploy controller builds only the Ludarium image; a sidecar image is built through AppOps
+        // The deploy controller builds only the Ludarium image; a sidecar image is built separately
         // and production keeps running the one that exists. Compose names that image, not the newest
         // the Dockerfile can build, or every deploy fails on a missing image (as on 2026-11-15).
         Assert.Contains("ludarium/eden-controller:0.4.10-rc.1", compose, StringComparison.Ordinal);
@@ -517,7 +531,7 @@ public sealed class DependencyTests
         Assert.Contains("ludarium/eglantine-controller:0.1.0-rc.1", service, StringComparison.Ordinal);
         Assert.Contains("runtime: nvidia", service, StringComparison.Ordinal);
         Assert.Contains("NVIDIA_DRIVER_CAPABILITIES: all", service, StringComparison.Ordinal);
-        Assert.Contains(":/games:ro", service, StringComparison.Ordinal);
+        Assert.Contains("target: /games\n        read_only: true", service, StringComparison.Ordinal);
         Assert.Contains("SUBFOLDER: /switch2-player/", service, StringComparison.Ordinal);
         Assert.Contains("SELKIES_COMMAND_ENABLED: \"false|locked\"", service, StringComparison.Ordinal);
         Assert.Contains("no-new-privileges:true", service, StringComparison.Ordinal);
@@ -545,9 +559,9 @@ public sealed class DependencyTests
         Assert.Matches(@"ludarium/dolphin-controller:0\.1\.\d+-rc\.\d+", compose);
         Assert.DoesNotContain("condition: service_healthy", compose, StringComparison.Ordinal);
 
-        Assert.Contains("dolphin:2606-ls78@sha256:7b916f1c97d591b96525b67128c1bf82ce6ede0eff6816fe1c0a3d70f744506d", dockerfile, StringComparison.Ordinal);
-        Assert.Contains(":/games/gamecube:ro", compose, StringComparison.Ordinal);
-        Assert.Contains(":/games/wii:ro", compose, StringComparison.Ordinal);
+        Assert.Contains("dolphin:2609b-ls92@sha256:d6841abc52797ef6844ecbbd697a9c2c542ac9c7fe9fc9f62d6537adc0b87924", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("target: /games/gamecube\n        read_only: true", compose, StringComparison.Ordinal);
+        Assert.Contains("target: /games/wii\n        read_only: true", compose, StringComparison.Ordinal);
         Assert.Contains("no-new-privileges:true", compose, StringComparison.Ordinal);
         Assert.DoesNotContain("/var/run/docker.sock", compose, StringComparison.Ordinal);
         var dolphinService = compose[compose.IndexOf("\n  dolphin:", StringComparison.Ordinal)..];
@@ -557,7 +571,9 @@ public sealed class DependencyTests
         Assert.Contains("LUDARIUM_DOLPHIN_FIXTURE_SHA256", File.ReadAllText(Path.Combine(root, "deploy", "compose.switch.yml")), StringComparison.Ordinal);
         Assert.Contains("extensions={\".iso\", \".gcm\", \".rvz\", \".gcz\", \".wbfs\", \".wia\"}", controller, StringComparison.Ordinal);
         Assert.Contains("platforms={\"gamecube\", \"wii\"}", controller, StringComparison.Ordinal);
-        Assert.Contains("/usr/bin/dolphin-emu", controller, StringComparison.Ordinal);
+        Assert.Contains("/usr/local/bin/dolphin-emu", controller, StringComparison.Ordinal);
+        Assert.Contains("libcurl4t64", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("ldd /usr/local/bin/dolphin-emu", dockerfile, StringComparison.Ordinal);
         Assert.Contains("save-state", controller, StringComparison.Ordinal);
         Assert.Contains("load-state", controller, StringComparison.Ordinal);
     }
@@ -604,7 +620,7 @@ public sealed class DependencyTests
         Assert.Equal(3, sidecars.Split("    networks:\n      - sidecars\n").Length - 1);
         foreach (var document in new[] { sidecars, switchCompose })
         {
-            Assert.Contains("name: ludarium-sidecars", document, StringComparison.Ordinal);
+            Assert.Contains("name: ${LUDARIUM_SIDECAR_NETWORK:-ludarium-sidecars}", document, StringComparison.Ordinal);
             Assert.Contains("external: true", document, StringComparison.Ordinal);
         }
         Assert.DoesNotContain("depends_on", sidecars, StringComparison.Ordinal);

@@ -90,7 +90,11 @@ export function AppShell({
   const [search, setSearch] = useState(false);
   const { language, setLanguage, t } = locale;
   const [mobileMore, setMobileMore] = useState(false);
-  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement | null>(null);
+  const openSearch = (source: HTMLButtonElement) => {
+    searchTrigger.current = source;
+    setSearch(true);
+  };
   const mobileMoreButton = useRef<HTMLButtonElement>(null);
   const mobileMoreClose = useRef<HTMLButtonElement>(null);
   const mobileMoreSheet = useRef<HTMLElement>(null);
@@ -98,13 +102,16 @@ export function AppShell({
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSearch(true);
+        if (!search) {
+          searchTrigger.current = null;
+          setSearch(true);
+        }
       }
       if (e.key === "Escape") setSearch(false);
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, []);
+  }, [search]);
   useEffect(() => {
     if (!mobileMore) return;
     const close = (event: KeyboardEvent) => {
@@ -208,9 +215,8 @@ export function AppShell({
             )}
           </nav>
           <button
-            ref={searchButton}
             className="global-search"
-            onClick={() => setSearch(true)}
+            onClick={(event) => openSearch(event.currentTarget)}
           >
             <Icon name="search" />
             <span>Search games, files or paths</span>
@@ -244,7 +250,7 @@ export function AppShell({
           const active = itemActive(route, item);
           return <a key={item.page} className={active ? "active" : ""} aria-current={active ? "page" : undefined} href={itemHref(item)}><Icon name={item.icon} /><span>{item.label}</span></a>;
         })}
-        <button className="mobile-search-action" onClick={() => setSearch(true)} aria-label="Search Ludarium"><Icon name="search" /><span>Search</span></button>
+        <button className="mobile-search-action" onClick={(event) => openSearch(event.currentTarget)} aria-label="Search Ludarium"><Icon name="search" /><span>Search</span></button>
         <a className={route.page === "Wishlist" ? "active" : ""} aria-current={route.page === "Wishlist" ? "page" : undefined} href={href("Wishlist")}><Icon name="wishlist" /><span>Wishlist</span></a>
         <button ref={mobileMoreButton} className={mobileMore || ["Attention", "Activity", "Settings"].includes(route.page) || (route.page === "Library" && ["platforms", "collections", "windows", "files"].includes(route.section)) ? "active" : ""} aria-expanded={mobileMore} aria-controls="mobile-more-menu" onClick={() => setMobileMore(true)}><Icon name="menu" /><span>More</span></button>
       </nav>
@@ -268,10 +274,8 @@ export function AppShell({
       )}
       <GlobalSearch
         open={search}
-        onClose={() => {
-          setSearch(false);
-          setTimeout(() => searchButton.current?.focus(), 0);
-        }}
+        returnFocus={searchTrigger.current}
+        onClose={() => setSearch(false)}
       />
     </div>
   );

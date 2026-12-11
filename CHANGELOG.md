@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.48-rc.1 — Library browsing and first-run safety
 
+- Mobile search can be closed directly and retried after service failures. Library filters fit narrow screens, and closing a game returns to the same catalog context.
+- Browser players report startup success and failure from the emulator frame. Short landscape viewports give the game more room, with a retry after startup faults.
+- File details expose related media, archive members, exact duplicate locations and recorded hashes. Activity reports SHA-256 coverage per library.
+- Home shows completion beside the last-played title and the platform shelf shows the size of each collection. Library results show when playability is still being checked. Clearing an empty filtered view restores the catalog.
+- All Compose library mounts require an existing host directory and mount it read-only. The installation guide now walks through the first scan and uses the current sidecar profiles.
+- Candidate builds use the committed source tree and verify the image revision. Their backups stay in candidate storage and a cancelled bootstrap scan fails the gate.
 - Updated the frontend test lockfile to use ws 8.23.1 for the development-only WebSocket dependency. [Security advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
 
 ## 0.4.47-rc.1 — Switch 2 stream status and cover recovery

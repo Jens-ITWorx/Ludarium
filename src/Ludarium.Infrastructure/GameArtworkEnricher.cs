@@ -173,7 +173,7 @@ public sealed partial class GameArtworkEnricher(GameArtworkStore artworkStore, I
                 foreach (var platform in platforms)
                 {
                     GameArtwork? selected = await store.GetSelectedGameArtworkAsync(game.Id, cancellationToken, platform);
-                    // An operator's choice or upload is a manual override (AGENTS rule 11): it is neither
+                    // An operator's choice or upload is a manual override (safety invariant 11): it is neither
                     // re-scored, which would overwrite its verification, nor replaced by a provider match.
                     if (IsOperatorDecision(selected))
                     {

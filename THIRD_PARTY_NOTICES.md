@@ -21,10 +21,10 @@ third-party credentials.
 
 ## Component inventory
 
-First-party Ludarium code is AGPL-3.0-or-later (see `LICENSE` and `docs/LICENSING.md`). The table lists
+First-party Ludarium code is AGPL-3.0-or-later (see `LICENSE` and `docs/licensing.md`). The table lists
 the third-party components Ludarium ships or runs. "Upstream-declared" means the license as the
 upstream project states it; it has **not** been independently verified for the exact build shipped.
-Open compliance gaps are tracked in `docs/LICENSING.md` and repeated in the last column.
+Open compliance gaps are tracked in `docs/licensing.md` and repeated in the last column.
 
 | Component | Version / pin | License | Where used | Gap |
 | --- | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ Open compliance gaps are tracked in `docs/LICENSING.md` and repeated in the last
 | EmulatorJS core `mgba` | From EmulatorJS 4.2.3 | MPL-2.0 (upstream-declared, unverified) | Browser play (Game Boy Advance) | Unverified per build |
 | EmulatorJS core `snes9x` | From EmulatorJS 4.2.3 | Snes9x license, **non-commercial** (upstream-declared) | Browser play (SNES), separate work | Non-commercial: never distribute commercially |
 | EmulatorJS core `genesis_plus_gx` | From EmulatorJS 4.2.3 | Genesis Plus GX license, **non-commercial** (upstream-declared) | Browser play (Sega 8/16-bit), separate work | Non-commercial: never distribute commercially |
-| Play! (Play.js) | Source commit `d44bfa1814b729d4a3ed3c6c3a945432d5ee5bbe` | BSD-2-Clause (upstream-declared; `LICENSE.txt` shipped) | Browser play (PlayStation 2) | Submodule notices not collected |
+| Play! (Play.js) | Source commit `1f27232772e484bfb79364b751b84f41f4c87481` | BSD-2-Clause (upstream-declared; `LICENSE.txt` shipped) | Browser play (PlayStation 2) | Submodule notices not collected |
 | N64Wasm | Commit `bfac222f8a27287022844b47000328531834e9c1` (files SHA-256 pinned) | Per pinned upstream `LICENSE` (shipped; not reviewed) | Browser play (Nintendo 64) | License and bundled-code terms unreviewed |
 | IBM Plex Sans (`@fontsource-variable/ibm-plex-sans`) | 5.3.0 | OFL-1.1 | Web interface text typeface | OFL text not shipped with built assets |
 | Bricolage Grotesque (`@fontsource-variable/bricolage-grotesque`) | 5.3.0 | OFL-1.1 | Web interface display typeface | OFL text not shipped with built assets |
@@ -47,7 +47,7 @@ Open compliance gaps are tracked in `docs/LICENSING.md` and repeated in the last
 | System.IO.Hashing | 10.0.13 | MIT | CRC32 hashing | — |
 | Microsoft.AspNetCore.OpenApi, Microsoft.OpenApi | 10.0.13, 2.12.2 | MIT | OpenAPI document | — |
 | .NET / ASP.NET Core runtime | aspnet 10.0.13 base image | MIT | Application runtime | — |
-| Dolphin (LinuxServer.io image) | `lscr.io/linuxserver/dolphin:2606-ls78`, digest pinned | GPL-2.0-or-later (upstream-declared) | Optional native player sidecar | No GPL source offer for a published sidecar image |
+| Dolphin (LinuxServer.io image) | `lscr.io/linuxserver/dolphin:2609b-ls92`, digest pinned | GPL-2.0-or-later (upstream-declared) | Optional native player sidecar | No GPL source offer for a published sidecar image |
 | Eden (LinuxServer.io image) | `lscr.io/linuxserver/eden`, digest pinned | GPL-3.0-or-later (upstream-declared) | Optional native player sidecar | No GPL source offer for a published sidecar image |
 
 Versions in this table must change together with `*.csproj`, `packages.lock.json`, `package.json`,

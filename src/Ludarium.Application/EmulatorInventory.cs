@@ -14,9 +14,9 @@ public sealed record InstalledEmulator(string Key, string Name, string Version, 
 public static class EmulatorInventory
 {
     public const string EmulatorJsVersion = "4.2.3";
-    public const string PlayJsCommit = "d44bfa1814b729d4a3ed3c6c3a945432d5ee5bbe";
+    public const string PlayJsCommit = "1f27232772e484bfb79364b751b84f41f4c87481";
     public const string N64WasmCommit = "bfac222f8a27287022844b47000328531834e9c1";
-    public const string DolphinImage = "2606-ls78";
+    public const string DolphinImage = "2609b-ls92";
     /// <summary>The Eglantine release the Switch 2 sidecar is built from (ADR 0099).</summary>
     public const string EglantineVersion = "v0.1.0-rc4";
     public const string EdenImage = "sha256:f18ec24d55266daab9a440aba5fe3e9587494cf7a9aad63f93806efe4081be83";

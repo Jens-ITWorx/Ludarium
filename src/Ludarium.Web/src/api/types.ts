@@ -51,9 +51,14 @@ export type LibraryHealth = {
   detectedPlatforms: string[];
   lastFullScan: string | null;
   lastIncrementalScan: string | null;
+  hashedArtifacts: number;
+  unhashedBytes: number;
+  lastIntegrityScan: string | null;
 };
 export type Artifact = {
   id: string;
+  libraryId?: string;
+  lastSeenAt?: string;
   relativePath: string;
   size: number;
   mediaType: string;
@@ -77,11 +82,12 @@ export type Bundle = {
   name: string;
   kind: string;
   state: string;
-  members: { artifactId: string; role: string; sequence: number }[];
+  members: { artifactId: string; role: string; sequence: number; required?: boolean; evidence?: string }[];
   findings: string[];
 };
 export type ArtifactDetails = {
   artifact: Artifact;
+  contentBlob?: { id: string; size: number; sha256: string; sha1: string | null; crc32: string | null; verifiedAt: string } | null;
   library: Library;
   evidence: {
     kind: string;
@@ -93,6 +99,9 @@ export type ArtifactDetails = {
   archiveMembers: {
     id: string;
     path: string;
+    sequence?: number;
+    isDirectory?: boolean;
+    compressedSize?: number;
     uncompressedSize: number;
     unsafePath: boolean;
   }[];

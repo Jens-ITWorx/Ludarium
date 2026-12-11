@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Ludarium</Name>
-  <Repository>ludarium/ludarium:0.4.47-rc.1</Repository>
+  <Repository>ludarium/ludarium:0.4.48-rc.1</Repository>
   <Network>ludarium_default</Network>
   <Shell/>
   <Privileged>false</Privileged>

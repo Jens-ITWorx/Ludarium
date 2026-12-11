@@ -24,6 +24,7 @@
     if (detail) detail.textContent = message;
   };
   const fail = message => {
+    window.ludariumPlayerState("error");
     if (!status) return;
     status.classList.add("error");
     status.replaceChildren();
@@ -111,9 +112,18 @@
     document.body.dataset.started = "true";
     saveButton.disabled = false;
     loadButton.disabled = !restoredState;
-    status?.remove();
-    canvas.focus();
-    if (restoredState) setTimeout(applyState, 250);
+    const finish = () => {
+      try {
+        applyState();
+        window.ludariumPlayerState("ready");
+        status?.remove();
+        canvas.focus();
+      } catch {
+        fail("The stored savestate could not be restored.");
+      }
+    };
+    if (restoredState) setTimeout(finish, 250);
+    else finish();
   };
 
   if (!session || !/^[0-9a-f-]{36}$/i.test(session) || core !== "n64wasm" || !token) {

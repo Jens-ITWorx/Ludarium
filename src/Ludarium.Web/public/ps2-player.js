@@ -1,5 +1,3 @@
-import Play from "/playjs/Play.js";
-
 const status = document.getElementById("status");
 const canvas = document.getElementById("outputCanvas");
 const query = new URLSearchParams(location.search);
@@ -10,6 +8,7 @@ const token = fragment.get("token");
 history.replaceState(null, "", location.pathname + location.search);
 
 const fail = (message) => {
+  window.ludariumPlayerState("error");
   status.classList.add("error");
   status.replaceChildren();
   const title = document.createElement("b");
@@ -60,6 +59,7 @@ if (!session || !/^[0-9a-f-]{36}$/i.test(session) || core !== "playjs" || !token
   }
 
   const start = async () => {
+    const { default: Play } = await import("/playjs/Play.js");
     const probe = await fetch(contentUrl, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
     if (probe.status !== 206) throw new Error(`Disc capability returned HTTP ${probe.status}.`);
     await probe.arrayBuffer();
@@ -87,6 +87,7 @@ if (!session || !/^[0-9a-f-]{36}$/i.test(session) || core !== "playjs" || !token
       if (frames > 0) {
         document.body.dataset.started = "true";
         document.body.dataset.frames = String(frames);
+        window.ludariumPlayerState("ready");
         status.remove();
         canvas.focus();
         return;

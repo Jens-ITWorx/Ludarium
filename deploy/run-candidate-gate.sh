@@ -2,13 +2,13 @@
 set -eu
 
 repo="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-compose="$repo/deploy/compose.yml"
 project="${LUDARIUM_CANDIDATE_PROJECT:-ludarium-candidate}"
 candidate_port="${LUDARIUM_CANDIDATE_PORT:-1232}"
 data_root="${LUDARIUM_CANDIDATE_DATA_ROOT:?set an isolated candidate data root}"
 release_identity="$(tr -d '\r\n' < "$repo/VERSION")"
 image="${LUDARIUM_IMAGE:-ludarium/ludarium:$release_identity}"
 release_version="${LUDARIUM_RELEASE_VERSION:-${image##*:}}"
+prebuilt_image_id="${LUDARIUM_CANDIDATE_PREBUILT_IMAGE_ID:-}"
 playwright_image="mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e"
 browser_gate_mode="${LUDARIUM_BROWSER_GATE_MODE:-docker}"
 dotnet_image="mcr.microsoft.com/dotnet/sdk:10.0.302@sha256:72dd743782f2ae7e5476fd64f6a460045e3998dc862218b80e6944cba79a01b0"
@@ -20,6 +20,11 @@ build_nodes="${LUDARIUM_GATE_BUILD_NODES:-2}"
 export COMPOSE_PARALLEL_LIMIT="${LUDARIUM_COMPOSE_PARALLEL_LIMIT:-1}"
 
 case "$browser_gate_mode" in docker|external) ;; *) echo "browser gate mode must be docker or external" >&2; exit 2;; esac
+if [ -n "$prebuilt_image_id" ]; then
+  printf '%s\n' "$prebuilt_image_id" | grep -Eq '^sha256:[0-9a-f]{64}$' || {
+    echo "a prebuilt candidate requires an exact local Docker image ID" >&2; exit 2
+  }
+fi
 case "$gate_cpus:$browser_gate_cpus:$build_nodes:$COMPOSE_PARALLEL_LIMIT" in
   *[!0-9.:]*) echo "candidate resource limits must be positive numeric values" >&2; exit 2 ;;
 esac
@@ -47,6 +52,10 @@ for root in "$GAMES_LIBRARY" "$PS4_LIBRARY" "$PS5_LIBRARY"; do
   [ -d "$root" ] || { echo "library root unavailable: $root" >&2; exit 3; }
 done
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 3; }
+GAMES_LIBRARY="$(cd "$GAMES_LIBRARY" && pwd -P)"
+PS4_LIBRARY="$(cd "$PS4_LIBRARY" && pwd -P)"
+PS5_LIBRARY="$(cd "$PS5_LIBRARY" && pwd -P)"
+export GAMES_LIBRARY PS4_LIBRARY PS5_LIBRARY
 
 ensure_image() {
   target_image="$1"
@@ -62,14 +71,25 @@ ensure_image() {
   echo "bounded image download failed after 3 attempts: $target_image" >&2
   exit 3
 }
-[ "$browser_gate_mode" = "external" ] || ensure_image "$playwright_image"
-
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT INT TERM
 before="$work/source-before.txt"
 after="$work/source-after.txt"
 source_archive="$work/source.tar"
-git -C "$repo" archive --format=tar --output="$source_archive" HEAD
+revision="$(git -C "$repo" rev-parse HEAD)"
+[ "${GITEA_COMMIT_SHA:-$revision}" = "$revision" ] || { echo "candidate revision differs from checkout" >&2; exit 3; }
+export GITEA_COMMIT_SHA="$revision"
+verify_image() {
+  [ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$revision" ] &&
+  [ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$release_version" ]
+}
+if [ -n "$prebuilt_image_id" ]; then
+  [ "$(docker image inspect "$image" --format '{{.Id}}')" = "$prebuilt_image_id" ] && verify_image || {
+    echo "prebuilt image ID, revision or version differs from the release plan" >&2; exit 4
+  }
+fi
+[ "$browser_gate_mode" = "external" ] || ensure_image "$playwright_image"
+git -C "$repo" archive --format=tar --output="$source_archive" "$revision"
 sh "$repo/deploy/verify-source-manifest.sh" "$GAMES_LIBRARY" "$PS4_LIBRARY" "$PS5_LIBRARY" > "$before"
 cat "$before"
 
@@ -99,15 +119,37 @@ fi
 
 mkdir -p "$data_root/app" "$data_root/cache" "$data_root/exports" "$data_root/postgres" "$data_root/backups"
 chown -R "$PUID:$PGID" "$data_root/app" "$data_root/cache" "$data_root/exports"
-export LUDARIUM_DATA_ROOT="$data_root" LUDARIUM_HTTP_PORT="$candidate_port" LUDARIUM_IMAGE="$image"
+export LUDARIUM_DATA_ROOT="$data_root" LUDARIUM_IMAGE="$image"
+if [ "$browser_gate_mode" = "docker" ]; then
+  # The host-network browser process and API probes connect over loopback.
+  export LUDARIUM_HTTP_PORT="127.0.0.1:$candidate_port"
+else
+  export LUDARIUM_HTTP_PORT="$candidate_port"
+fi
+export LUDARIUM_BACKUP_ROOT="$data_root/backups" LUDARIUM_RELEASE_VERSION="$release_version"
 export LUDARIUM_CONTAINER_NAME="${LUDARIUM_CANDIDATE_CONTAINER_NAME:-${project}-Ludarium}"
 
-docker compose -p "$project" -f "$compose" build --pull
+mkdir "$work/source"
+tar -xf "$source_archive" -C "$work/source"
+# The image verifies the digest of the optional offline EmulatorJS distribution.
+if [ -f "$repo/.build-inputs/emulatorjs/4.2.3.7z" ]; then
+  cp "$repo/.build-inputs/emulatorjs/4.2.3.7z" "$work/source/.build-inputs/emulatorjs/"
+fi
+compose="$work/source/deploy/compose.yml"
+if [ -z "$prebuilt_image_id" ]; then
+  docker compose -p "$project" -f "$compose" build --pull
+fi
 image_digest="$(docker image inspect "$image" --format '{{.Id}}')"
-docker compose -p "$project" -f "$compose" up -d --wait
+[ "$image_digest" = "${prebuilt_image_id:-$image_digest}" ] && verify_image || {
+  echo "candidate image ID, revision or version differs from the release plan" >&2; exit 4
+}
+docker compose -p "$project" -f "$compose" up -d --wait --no-build --pull never
 
 app_id="$(docker compose -p "$project" -f "$compose" ps -q ludarium)"
 [ -n "$app_id" ] || { echo "candidate app container was not created" >&2; exit 4; }
+[ "$(docker inspect "$app_id" --format '{{.Image}}')" = "$image_digest" ] || {
+  echo "running candidate does not match the verified image ID" >&2; exit 4
+}
 initial_restart_count="$(docker inspect "$app_id" --format '{{.RestartCount}}')"
 [ "$initial_restart_count" = "0" ] || { echo "candidate started with an unexpected restart count: $initial_restart_count" >&2; exit 4; }
 docker inspect "$app_id" --format '{{range .Config.Env}}{{println .}}{{end}}' |
@@ -191,8 +233,11 @@ while :; do
   all_done=true
   for scan_id in $scan_ids; do
     state="$(curl -fsS -H "$auth" "$api/scans/$scan_id" | jq -r '.state')"
-    [ "$state" != "Failed" ] || { echo "candidate bootstrap scan failed: $scan_id" >&2; exit 6; }
-    [ "$state" = "Completed" ] || [ "$state" = "Cancelled" ] || all_done=false
+    case "$state" in
+      Completed) ;;
+      Failed|Cancelled) echo "candidate bootstrap scan $scan_id ended in $state" >&2; exit 6 ;;
+      *) all_done=false ;;
+    esac
   done
   [ "$all_done" = true ] && break
   [ "$(date +%s)" -lt "$deadline" ] || { echo "candidate bootstrap scans timed out" >&2; exit 6; }
@@ -206,7 +251,7 @@ if [ "$browser_gate_mode" = "docker" ]; then
     -e PLAYWRIGHT_BASE_URL="http://127.0.0.1:$candidate_port" \
     -e LUDARIUM_ADMIN_TOKEN \
     -v "$source_archive:/source.tar:ro" -w /work "$playwright_image" \
-    sh -lc 'tar -xf /source.tar -C /work --strip-components=1 src/Ludarium.Web src/Ludarium.Application src/Ludarium.Infrastructure && cd /work/Ludarium.Web && (npm ci --ignore-scripts || (sleep 5 && npm ci --ignore-scripts) || (sleep 15 && npm ci --ignore-scripts)) && node node_modules/vitest/vitest.mjs run --maxWorkers=4 && node node_modules/typescript/bin/tsc --noEmit && node node_modules/vite/bin/vite.js build && npm audit --audit-level=high && node e2e/workflows.mjs && node e2e/game-data-vault.mjs && node e2e/accessibility.mjs'
+    sh -lc 'tar -xf /source.tar -C /work --strip-components=1 src/Ludarium.Web src/Ludarium.Application src/Ludarium.Infrastructure && cd /work/Ludarium.Web && (npm ci --ignore-scripts || (sleep 5 && npm ci --ignore-scripts) || (sleep 15 && npm ci --ignore-scripts)) && node node_modules/vitest/vitest.mjs run --maxWorkers=4 && node node_modules/typescript/bin/tsc --noEmit && node node_modules/vite/bin/vite.js build && npm audit --audit-level=high && node e2e/workflows.mjs && node e2e/game-data-vault.mjs && node e2e/accessibility.mjs && node e2e/run-visual-gates.mjs'
 else
   printf 'browser gate delegated: run the checked-in Playwright workflows against http://HOST:%s before promotion\n' "$candidate_port"
 fi
@@ -218,7 +263,7 @@ post_browser_restart_count="$(docker inspect "$app_id" --format '{{.RestartCount
 }
 
 docker compose -p "$project" -f "$compose" restart ludarium
-docker compose -p "$project" -f "$compose" up -d --wait
+docker compose -p "$project" -f "$compose" up -d --wait --no-build --pull never
 wget -qO- "http://127.0.0.1:$candidate_port/health/ready" >/dev/null
 server_encoding="$(docker compose -p "$project" -f "$compose" exec -T ludarium psql -U ludarium -d ludarium -Atc 'show server_encoding')"
 [ "$server_encoding" = "UTF8" ] || { echo "expected UTF8 database encoding after restart, found $server_encoding" >&2; exit 6; }

@@ -356,9 +356,32 @@ function Scans() {
         <div className="simple-list">
           {libraries.map((library) => {
             const health = libraryHealth.find((item) => item.libraryId === library.id);
-            const last = health?.lastIncrementalScan ?? health?.lastFullScan ?? null;
+            const last = [health?.lastFullScan, health?.lastIncrementalScan]
+              .filter((date): date is string => Boolean(date))
+              .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
             const stale = !last || Date.now() - new Date(last).getTime() > staleAfter;
-            return <article key={library.id}><span><b data-l10n="off">{library.name}</b><small>{`${library.hasEntries === false ? "Empty source — scans are paused" : health?.lastFullScan ? `Full scan ${formatDate(health.lastFullScan)}` : "No full scan recorded"} · ${last ? `last update ${formatDate(last)}` : "never scanned"}`}</small></span><span className={`status-pill ${library.hasEntries === false ? "quiet" : stale ? "warn" : "good"}`}>{library.hasEntries === false ? "Waiting for content" : stale ? "Refresh due" : "Current"}</span></article>;
+            const dormant = !library.enabled;
+            const empty = library.hasEntries === false;
+            const missingHashes = health ? health.artifacts - health.hashedArtifacts : 0;
+            return (
+              <article key={library.id}>
+                <span>
+                  <b data-l10n="off">{library.name}</b>
+                  <small>{health?.hashedArtifacts == null ? "Hash coverage unavailable"
+                    : health.artifacts === 0 ? "No present files indexed"
+                    : `${formatNumber(health.hashedArtifacts)} of ${formatNumber(health.artifacts)} present files have a recorded SHA-256.`}</small>
+                  {health && missingHashes > 0 && <small>{`${countOf(missingHashes, "file", "files")} (${bytes(health.unhashedBytes)}) without SHA-256.`}</small>}
+                  <small>{health?.lastIntegrityScan ? `Integrity checked ${formatDate(health.lastIntegrityScan)}` : "No completed integrity check recorded"}</small>
+                  {last && <small>{`last update ${formatDate(last)}`}</small>}
+                  {dormant
+                    ? <small>Dormant sources retain their catalog and stay outside automatic hashing.</small>
+                    : missingHashes > 0 && !empty && <a href="#Settings?view=scanning">Manage hash backlog</a>}
+                </span>
+                <span className={`status-pill ${dormant || empty ? "quiet" : stale ? "warn" : "good"}`}>
+                  {dormant ? "Dormant" : empty ? "Waiting for content" : stale ? "Refresh due" : "Current"}
+                </span>
+              </article>
+            );
           })}
         </div>
       </section>

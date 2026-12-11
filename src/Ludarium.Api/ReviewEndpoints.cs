@@ -16,7 +16,9 @@ internal static class ReviewEndpoints
     public static void MapReviewEndpoints(this RouteGroupBuilder api, WebApplication app)
     {
         api.MapGet("/artifacts", (string? q, int? page, int? pageSize, ILudariumStore store, CancellationToken ct) => store.SearchArtifactsAsync(q, page ?? 1, pageSize ?? 50, ct));
-        api.MapGet("/artifacts/{id:guid}", async (Guid id, ILudariumStore store, CancellationToken ct) => await store.GetArtifactDetailsAsync(id, ct) is { } details ? Results.Ok(details) : Results.NotFound());
+        api.MapGet("/artifacts/{id:guid}", async (Guid id, ILudariumStore store, CancellationToken ct) =>
+            await store.GetArtifactDetailsAsync(id, ct) is { } details ? TypedResults.Ok(details) : Results.NotFound())
+            .Produces<ArtifactDetails>().Produces(StatusCodes.Status404NotFound);
         api.MapGet("/artifacts/duplicates", (ILudariumStore store, CancellationToken ct) => store.GetDuplicatesAsync(ct));
         api.MapGet("/artifacts/{id:guid}/archive-members", (Guid id, ILudariumStore store, CancellationToken ct) => store.ListArchiveMembersAsync(id, ct));
         api.MapGet("/bundles", (ILudariumStore store, CancellationToken ct) => store.ListBundlesAsync(ct));

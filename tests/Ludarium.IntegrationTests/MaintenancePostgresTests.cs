@@ -178,6 +178,29 @@ public sealed class MaintenancePostgresTests
         var content = new ContentBlob(Guid.NewGuid(), 10, new string('a', 64), null, null, DateTimeOffset.UtcNow);
         await store.UpsertArtifactAsync(first with { Sha256 = content.Sha256, ContentBlobId = content.Id, Version = 2 }, content, [], None);
         Assert.Equal((1L, 20L), await store.CountUnhashedArtifactsAsync(None));
+
+        var empty = LibraryRoot.Create("Empty", SyntheticRoot("empty"), LibraryKind.Mixed);
+        await store.UpsertLibraryAsync(empty, None);
+        var coverage = (await store.ListLibraryHealthAsync(None)).ToDictionary(item => item.LibraryId);
+        Assert.Equal((2L, 1L, 20L), (coverage[enabled.Id].Artifacts, coverage[enabled.Id].HashedArtifacts, coverage[enabled.Id].UnhashedBytes));
+        Assert.Equal((1L, 0L, 7L), (coverage[disabled.Id].Artifacts, coverage[disabled.Id].HashedArtifacts, coverage[disabled.Id].UnhashedBytes));
+        Assert.Equal((0L, 0L, 0L), (coverage[empty.Id].Artifacts, coverage[empty.Id].HashedArtifacts, coverage[empty.Id].UnhashedBytes));
+        Assert.Null(coverage[enabled.Id].LastIntegrityScan);
+        var integrity = await store.CreateScanAsync(enabled.Id, ScanMode.Integrity, null, None);
+        var checkedAt = new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.Zero);
+        await store.UpdateScanAsync(integrity with { State = ScanState.Completed, FinishedAt = checkedAt }, None);
+        var failed = await store.CreateScanAsync(enabled.Id, ScanMode.Integrity, null, None);
+        await store.UpdateScanAsync(failed with { State = ScanState.Failed, FinishedAt = checkedAt.AddHours(1) }, None);
+        Assert.Equal(checkedAt, (await store.ListLibraryHealthAsync(None)).Single(item => item.LibraryId == enabled.Id).LastIntegrityScan);
+        Assert.Null((await store.GetArtifactDetailsAsync(second.Id, None))!.ContentBlob);
+
+        var secondObservation = content with { Id = Guid.NewGuid(), VerifiedAt = content.VerifiedAt.AddDays(1), Crc32 = "abcdef01" };
+        var copy = Present(disabled, "copy.gb", first.Size) with { Sha256 = content.Sha256 };
+        await store.UpsertArtifactAsync(copy, secondObservation, [], None);
+        var shared = Assert.IsType<ContentBlob>((await store.GetArtifactDetailsAsync(first.Id, None))!.ContentBlob);
+        Assert.Equal(content.Id, shared.Id);
+        Assert.Equal(secondObservation.Crc32, shared.Crc32);
+        Assert.Equal(secondObservation.VerifiedAt.ToUnixTimeMilliseconds(), shared.VerifiedAt.ToUnixTimeMilliseconds());
     }
 
     private static async Task RetentionAsync(PostgresStore store, NpgsqlDataSource dataSource)

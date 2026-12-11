@@ -24,11 +24,7 @@ deploy/data/
 
 # Documentation and evidence are not part of any image.
 docs/
-checklists/
-prompts/
 samples/
-specs/
-templates/
 *.md
 !deploy/README.md
 

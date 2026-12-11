@@ -44,9 +44,9 @@ services:
       # Shared with the emulator updater below (ADR 0098).
       LUDARIUM_EMULATOR_UPDATES_ROOT: /app/data/emulator-updates
     ports:
-      - ${SWITCH_EMBED_PORT:-1231}:8734
-      - ${SWITCH2_EMBED_PORT:-1266}:8734
-      - ${DOLPHIN_EMBED_PORT:-1268}:8734
+      - ${LUDARIUM_PLAYER_BIND_PREFIX:-}${SWITCH_EMBED_PORT:-1231}:8734
+      - ${LUDARIUM_PLAYER_BIND_PREFIX:-}${SWITCH2_EMBED_PORT:-1266}:8734
+      - ${LUDARIUM_PLAYER_BIND_PREFIX:-}${DOLPHIN_EMBED_PORT:-1268}:8734
     volumes:
       - ${SWITCH_DATA_ROOT:?set isolated app-owned Switch data}/config/.local/share/eden/keys:/app/switch-keys:rw
       # Switch 2 keys and firmware are provisioned only into the Switch 2 sidecar (ADR 0099). The default
@@ -65,8 +65,8 @@ services:
 
   eden:
     container_name: ${SWITCH_CONTAINER_NAME:-Ludarium-Switch}
-    # The deploy controller does not build this image; it is built through AppOps. Name only an image
-    # that exists on the host (ADR 0095).
+    # Name a reviewed Eden image already present on the host (ADR 0095). The app release
+    # does not build or replace the player.
     image: ${SWITCH_IMAGE:-ludarium/eden-controller:0.4.10-rc.1}
     labels:
       net.unraid.docker.webui: "${SWITCH_PUBLIC_URL:-http://[IP]:[PORT:1262]/}"
@@ -118,7 +118,12 @@ services:
         max-file: "5"
     volumes:
       - ${SWITCH_DATA_ROOT}/config:/config:rw
-      - ${SWITCH_LIBRARY:?set the Switch source library}:/games:ro
+      - type: bind
+        source: ${SWITCH_LIBRARY:?set the Switch source library}
+        target: /games
+        read_only: true
+        bind:
+          create_host_path: false
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -137,5 +142,5 @@ networks:
   # Created once on the host (docker network create ludarium-sidecars) before the first rollout that
   # carries this file; deploy/sidecars-up.sh creates it when missing.
   sidecars:
-    name: ludarium-sidecars
+    name: ${LUDARIUM_SIDECAR_NETWORK:-ludarium-sidecars}
     external: true

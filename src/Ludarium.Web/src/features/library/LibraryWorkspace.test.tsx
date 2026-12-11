@@ -130,11 +130,18 @@ describe("LibraryWorkspace route synchronization", () => {
       return Promise.resolve([]);
     });
 
-    render(<LibraryWorkspace route={route("ps5")} />);
+    const view = render(<LibraryWorkspace route={route("ps5")} />);
 
     await screen.findByRole("button", { name: "View details for Shared title" });
     await waitFor(() => expect(apiBlobMock).toHaveBeenCalledWith(
       `/games/${game.id}/artwork?platform=ps5`, expect.anything()));
+    apiBlobMock.mockClear();
+    view.rerender(<LibraryWorkspace route={route()} />);
+    await screen.findByText("Windows PC · PlayStation 5");
+    expect(screen.getByRole("button", { name: "View details for Shared title" }).querySelector(".cover"))
+      .not.toHaveAttribute("data-platform");
+    await waitFor(() => expect(apiBlobMock).toHaveBeenCalledWith(`/games/${game.id}/artwork`, expect.anything()));
+    expect(apiBlobMock).not.toHaveBeenCalledWith(`/games/${game.id}/artwork?platform=windows`, expect.anything());
     vi.stubGlobal("IntersectionObserver", intersectionObserver);
   });
 
@@ -496,6 +503,18 @@ describe("LibraryWorkspace route synchronization", () => {
     expect(screen.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
   });
 
+  it("clears a playable-only empty result without opening the game editor", async () => {
+    const defaults = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation((path: string, options?: unknown) => path.includes("playable=true")
+      ? Promise.resolve({ items: [], page: 1, pageSize: 48, total: 0 })
+      : defaults(path, options));
+    render(<LibraryWorkspace route={{ ...route(), playable: true }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Playable copy" })).toHaveAttribute("aria-pressed", "false"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(apiMock).toHaveBeenCalledWith("/games?page=1&pageSize=48&sort=title", expect.anything());
+  });
+
   it("opens an exact deep-linked game even when it is outside the current page", async () => {
     const gameId = "99999999-9999-9999-9999-999999999999";
     apiMock.mockImplementation((path: string) => {
@@ -554,6 +573,46 @@ describe("LibraryWorkspace route synchronization", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Filters & view" })).toHaveAttribute("aria-expanded", "false"));
     expect(screen.getByRole("button", { name: "Filters & view" })).toHaveFocus();
+  });
+
+  it("keeps a file search and shows the recorded identity, related paths and missing members", async () => {
+    const artifact = { id: "archive", relativePath: "disc/game.zip", libraryId: "main", mediaType: "Archive",
+      platform: "n64", size: 44, state: "Present", sha256: "abc123", lastSeenAt: "2026-11-28T10:00:00Z" };
+    apiMock.mockImplementation((path: string) => {
+      if (path.startsWith("/artifacts?")) return Promise.resolve({ items: [artifact], pageNumber: 1, total: 1, pageSize: 50 });
+      if (path === "/libraries") return Promise.resolve([{ id: "secondary", name: "Backups" }]);
+      if (path === "/artifacts/archive") return Promise.resolve({
+        artifact, library: { id: "main", name: "Handhelds" }, evidence: [], findings: [],
+        contentBlob: { sha256: "abc123", crc32: "f0e1", verifiedAt: "2026-11-24T11:00:00Z" },
+        archiveMembers: [{ id: "entry", path: "../unsafe.bin", unsafePath: true, isDirectory: false, uncompressedSize: 12 }],
+        bundles: [{ id: "bundle", kind: "Disc", name: "Example disc", state: "Incomplete",
+          members: [{ artifactId: "companion", sequence: 1, role: "track", required: true, evidence: "track-one.bin" }],
+          findings: ["Referenced file was not found: track-two.bin"] }],
+        duplicates: [{ ...artifact, id: "copy", libraryId: "secondary", relativePath: "duplicate/game.zip" }],
+      });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const files: Route = { page: "Library", section: "files" };
+    const view = render(<LibraryWorkspace route={files} />);
+    const search = screen.getByLabelText("Find files or paths");
+    fireEvent.change(search, { target: { value: "game.zip" } });
+    fireEvent.click(await screen.findByRole("button", { name: /game.zip/ }));
+    expect(location.hash).toBe("#Library?view=files&id=archive");
+    view.rerender(<LibraryWorkspace route={{ ...files, id: "archive" }} />);
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByText("Referenced file was not found: track-two.bin")).toBeInTheDocument();
+    expect(within(drawer).getByText("../unsafe.bin")).toBeInTheDocument();
+    expect(within(drawer).getByText("Unsafe archive path")).toBeInTheDocument();
+    expect(within(drawer).getByRole("link", { name: "track-one.bin" })).toHaveAttribute("href", "#Library?view=files&id=companion");
+    expect(within(drawer).getByRole("link", { name: "duplicate/game.zip" })).toHaveAttribute("href", "#Library?view=files&id=copy");
+    expect(await within(drawer).findByText("Backups")).toBeInTheDocument();
+    expect(within(drawer).getByText("abc123")).toBeInTheDocument();
+    expect(within(drawer).getByText("f0e1")).toBeInTheDocument();
+    expect(drawer.querySelector("time[datetime='2026-11-24T11:00:00Z']")).toBeInTheDocument();
+    expect(drawer.querySelector("time[datetime='2026-11-28T10:00:00Z']")).toBeInTheDocument();
+    view.rerender(<LibraryWorkspace route={files} />);
+    expect(screen.getByLabelText("Find files or paths")).toHaveValue("game.zip");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows a recoverable status for an invalid game deep link", async () => {
@@ -735,6 +794,8 @@ describe("LibraryWorkspace route synchronization", () => {
     expect(screen.queryByRole("button", { name: /Play Resilient Fixture/ })).not.toBeInTheDocument();
     expect(screen.queryByText("The library is temporarily unavailable")).not.toBeInTheDocument();
     expect(screen.getByText("Play status is temporarily incomplete.")).toBeInTheDocument();
+    expect(screen.getByText("Play readiness is incomplete")).toBeInTheDocument();
+    expect(screen.queryByText("0 ready to play on this page")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
   });
 

@@ -36,7 +36,7 @@ export function Overlay({
     const previous = document.body.style.overflow;
     const restore = ref.current ? inertOutside(ref.current) : () => undefined;
     document.body.style.overflow = "hidden";
-    ref.current?.focus();
+    ref.current?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent) => {
       // A confirmation or a nested dialog on top owns the keyboard until it closes.
       if (!isTopLayer(ref.current)) return;
@@ -49,7 +49,7 @@ export function Overlay({
       removeEventListener("keydown", key);
       restore();
       const target = returnFocusRef.current;
-      if (target?.isConnected) target.focus();
+      if (target?.isConnected) target.focus({ preventScroll: true });
       else onFocusLostRef.current?.();
     };
   }, []);

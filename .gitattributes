@@ -6,3 +6,4 @@ Dockerfile.* text eol=lf
 *.yaml text eol=lf
 deploy/eden-controller-run text eol=lf
 deploy/eden-idle-desktop text eol=lf
+deploy/tower-ludarium-release text eol=lf

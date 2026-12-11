@@ -52,4 +52,18 @@ describe("GlobalSearch cover geometry", () => {
       expect(apiBlobMock).toHaveBeenCalledWith("/games/game-mixed/artwork", expect.anything());
     });
   });
+
+  it("keeps the query and retries after a search endpoint fails", async () => {
+    apiMock.mockImplementationOnce(() => Promise.reject(new Error("Service unavailable")));
+    const close = vi.fn();
+    render(<GlobalSearch open onClose={close} />);
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "Lumines" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search is temporarily unavailable");
+    expect(input).toHaveValue("Lumines");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("option", { name: /Lumines/ })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close search" }));
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

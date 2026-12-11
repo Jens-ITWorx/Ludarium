@@ -541,8 +541,8 @@
       "ludarium.api": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Application": "[0.4.47-rc.1, )",
-          "Ludarium.Infrastructure": "[0.4.47-rc.1, )",
+          "Ludarium.Application": "[0.4.48-rc.1, )",
+          "Ludarium.Infrastructure": "[0.4.48-rc.1, )",
           "Microsoft.AspNetCore.OpenApi": "[10.0.15, )",
           "Microsoft.OpenApi": "[2.13.0, )",
           "Yarp.ReverseProxy": "[2.3.0, )"
@@ -551,7 +551,7 @@
       "ludarium.application": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Domain": "[0.4.47-rc.1, )",
+          "Ludarium.Domain": "[0.4.48-rc.1, )",
           "OpenMcdf": "[3.3.0, )",
           "SharpCompress": "[0.50.7, )",
           "System.IO.Hashing": "[10.0.15, )"
@@ -563,8 +563,8 @@
       "ludarium.infrastructure": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Application": "[0.4.47-rc.1, )",
-          "Ludarium.Domain": "[0.4.47-rc.1, )",
+          "Ludarium.Application": "[0.4.48-rc.1, )",
+          "Ludarium.Domain": "[0.4.48-rc.1, )",
           "Npgsql": "[10.0.3, )"
         }
       }

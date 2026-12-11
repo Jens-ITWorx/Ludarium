@@ -52,6 +52,8 @@ describe("Home recently played", () => {
     const details = screen.getByRole("link", { name: "Open details for Banjo-Kazooie" });
     expect(details).toHaveAttribute("href", "#Library?view=games&id=game-1");
     expect(details).toHaveTextContent("Banjo-Kazooie");
+    expect(screen.getByRole("progressbar", { name: "Game completion" })).toHaveAttribute("value", "35");
+    expect(screen.getByText("35%")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /Open details for/ })).toHaveLength(1);
     // The moment and the count are separate pieces of text, so each is translated as a whole.
     expect(screen.getByText("4 sessions").parentElement).toHaveTextContent("Just played · 4 sessions");

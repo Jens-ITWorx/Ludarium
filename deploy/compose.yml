@@ -7,8 +7,8 @@ services:
       dockerfile: Dockerfile.unraid
       args:
         LUDARIUM_SOURCE_REVISION: ${GITEA_COMMIT_SHA:-local}
-        LUDARIUM_RELEASE_VERSION: ${LUDARIUM_RELEASE_VERSION:-0.4.47-rc.1}
-    image: ${LUDARIUM_IMAGE:-ludarium/ludarium:0.4.47-rc.1}
+        LUDARIUM_RELEASE_VERSION: ${LUDARIUM_RELEASE_VERSION:-0.4.48-rc.1}
+    image: ${LUDARIUM_IMAGE:-ludarium/ludarium:0.4.48-rc.1}
     environment:
       ConnectionStrings__Ludarium: Host=127.0.0.1;Database=ludarium;Username=ludarium;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD};GSS Encryption Mode=Disable
       LUDARIUM_ADMIN_TOKEN: ${LUDARIUM_ADMIN_TOKEN:?set LUDARIUM_ADMIN_TOKEN}
@@ -46,9 +46,24 @@ services:
       # Scheduled catalog backups. Point LUDARIUM_BACKUP_ROOT at another pool or disk where you can.
       - ${LUDARIUM_BACKUP_ROOT:-${LUDARIUM_DATA_ROOT}/backups}:/app/backups:rw
       - ${LUDARIUM_DATA_ROOT}/postgres:/var/lib/postgresql/data:rw
-      - ${GAMES_LIBRARY:-./fixtures/games}:/library/games:ro
-      - ${PS4_LIBRARY:-./fixtures/ps4}:/library/ps4:ro
-      - ${PS5_LIBRARY:-./fixtures/ps5}:/library/ps5:ro
+      - type: bind
+        source: ${GAMES_LIBRARY:?set GAMES_LIBRARY to an existing directory}
+        target: /library/games
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PS4_LIBRARY:?set PS4_LIBRARY to an existing directory}
+        target: /library/ps4
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PS5_LIBRARY:?set PS5_LIBRARY to an existing directory}
+        target: /library/ps5
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     tmpfs: [/tmp, /var/run/postgresql]
     cap_drop: [ALL]

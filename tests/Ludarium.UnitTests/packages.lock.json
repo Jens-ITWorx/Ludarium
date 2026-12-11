@@ -105,7 +105,7 @@
       "ludarium.application": {
         "type": "Project",
         "dependencies": {
-          "Ludarium.Domain": "[0.4.47-rc.1, )",
+          "Ludarium.Domain": "[0.4.48-rc.1, )",
           "OpenMcdf": "[3.3.0, )",
           "SharpCompress": "[0.50.7, )",
           "System.IO.Hashing": "[10.0.15, )"

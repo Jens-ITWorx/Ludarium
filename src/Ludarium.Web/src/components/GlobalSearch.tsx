@@ -24,13 +24,19 @@ type Result = {
  * option is named by `aria-activedescendant`. Moving focus onto the options instead made Arrow keys
  * a one-way trip — a keyboard user could reach the first result and had no way to continue or return.
  */
-export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function GlobalSearch({ open, onClose, returnFocus }: {
+  open: boolean;
+  onClose: () => void;
+  returnFocus?: HTMLElement | null;
+}) {
   const [q, setQ] = useState("");
   const [games, setGames] = useState<Game[]>([]);
   const [releases, setReleases] = useState<Release[]>([]);
   const [files, setFiles] = useState<Artifact[]>([]);
   const [platforms, setPlatforms] = useState<PlatformSummary[]>([]);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLElement>(null);
@@ -38,16 +44,22 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
 
   useEffect(() => {
     if (!open) return;
+    const trigger = returnFocus ?? document.activeElement;
     const restore = dialog.current ? inertOutside(dialog.current) : () => undefined;
-    setTimeout(() => input.current?.focus(), 0);
-    api<PlatformSummary[]>("/platforms").then(setPlatforms).catch(() => setPlatforms([]));
+    input.current?.focus();
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = previousOverflow; restore(); };
-  }, [open]);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      restore();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [open, returnFocus]);
 
   useEffect(() => {
-    if (!open || q.trim().length < 2) {
+    const term = q.trim();
+    setFailed(false);
+    if (!open || term.length < 2) {
       setBusy(false);
       setGames([]);
       setReleases([]);
@@ -55,26 +67,31 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
       return;
     }
     setBusy(true);
-    let live = true;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
     const timer = setTimeout(async () => {
       try {
-        const gamesRequest = api<Page<Game>>(`/games?q=${encodeURIComponent(q)}&page=1&pageSize=8`);
-        const filesRequest = api<Page<Artifact>>(`/artifacts?q=${encodeURIComponent(q)}&page=1&pageSize=8`);
-        const foundGames = await gamesRequest;
-        const ids = foundGames.items.map((game) => game.id).join(",");
-        const [foundFiles, foundReleases] = await Promise.all([
-          filesRequest,
-          ids ? api<Release[]>(`/releases?ids=${ids}`).catch(() => []) : Promise.resolve([]),
+        const query = `q=${encodeURIComponent(term)}&page=1&pageSize=8`;
+        const [foundGames, foundFiles, foundPlatforms] = await Promise.all([
+          api<Page<Game>>(`/games?${query}`, options),
+          api<Page<Artifact>>(`/artifacts?${query}`, options),
+          api<PlatformSummary[]>("/platforms", options),
         ]);
-        if (live) { setGames(foundGames.items); setReleases(foundReleases); setFiles(foundFiles.items); }
+        const ids = foundGames.items.map((game) => game.id).join(",");
+        const foundReleases = ids ? await api<Release[]>(`/releases?ids=${ids}`, options).catch(() => []) : [];
+        if (controller.signal.aborted) return;
+        setGames(foundGames.items);
+        setReleases(foundReleases);
+        setFiles(foundFiles.items);
+        setPlatforms(foundPlatforms);
       } catch {
-        if (live) { setGames([]); setReleases([]); setFiles([]); }
+        if (!controller.signal.aborted) setFailed(true);
       } finally {
-        if (live) setBusy(false);
+        if (!controller.signal.aborted) setBusy(false);
       }
     }, 180);
-    return () => { live = false; clearTimeout(timer); };
-  }, [q, open]);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [q, open, retry]);
 
   const results = useMemo<Result[]>(() => {
     const releasePlatforms = new Map<string, string[]>();
@@ -84,7 +101,7 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
       releasePlatforms.set(release.gameId, values);
     }
     const matchedPlatforms = platforms
-      .filter((item) => platformName(item.platform).toLowerCase().includes(q.toLowerCase()))
+      .filter((item) => platformName(item.platform).toLowerCase().includes(q.trim().toLowerCase()))
       .slice(0, 5);
     return [
       ...games.map((game) => {
@@ -123,7 +140,8 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
 
   const keyboard = (event: React.KeyboardEvent) => {
     if (event.key === "Tab") { trapTab(event, dialog.current); return; }
-    if (!results.length) return;
+    if (event.key === "Escape") { event.stopPropagation(); onClose(); return; }
+    if (event.target !== input.current || !expanded) return;
     if (event.key === "ArrowDown") { event.preventDefault(); setActive((index) => (index + 1) % results.length); }
     else if (event.key === "ArrowUp") { event.preventDefault(); setActive((index) => (index - 1 + results.length) % results.length); }
     else if (event.key === "Home") { event.preventDefault(); setActive(0); }
@@ -131,9 +149,9 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
     else if (event.key === "Enter") { event.preventDefault(); go(results[active]); }
   };
 
-  const expanded = q.trim().length >= 2 && !busy && results.length > 0;
+  const expanded = q.trim().length >= 2 && !busy && !failed && results.length > 0;
   const announcement = q.trim().length < 2 ? "" : busy ? "Searching…"
-    : results.length ? `${countOf(results.length, "result", "results")} found` : "No matching games, platforms or files.";
+    : failed ? "" : results.length ? `${countOf(results.length, "result", "results")} found` : "No matching games, platforms or files.";
   const groups = [...new Set(results.map((result) => result.group))];
 
   return (
@@ -141,7 +159,7 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section ref={dialog} className="search-dialog" role="dialog" aria-modal="true"
         aria-label="Search Ludarium" onKeyDown={keyboard}>
-        <label>
+        <div className="search-field-row">
           <Icon name="search" />
           <input
             ref={input}
@@ -155,9 +173,10 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
             aria-autocomplete="list"
             aria-activedescendant={expanded ? results[active]?.id : undefined}
             autoComplete="off"
+            enterKeyHint="search"
           />
-          <kbd>Esc</kbd>
-        </label>
+          <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}><Icon name="close" /></button>
+        </div>
         <div ref={listbox} id="global-search-results" className="search-results"
           role={expanded ? "listbox" : undefined}
           aria-label={expanded ? "Search results" : undefined}>
@@ -165,6 +184,11 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
             <p>Type at least two characters. Paste a hash to find an exact file.</p>
           ) : busy ? (
             <p>Searching…</p>
+          ) : failed ? (
+            <div className="search-error">
+              <p role="alert">Search is temporarily unavailable.</p>
+              <button type="button" onClick={() => { input.current?.focus(); setRetry((value) => value + 1); }}>Try again</button>
+            </div>
           ) : !results.length ? (
             <p>No matching games, platforms or files.</p>
           ) : (
@@ -180,7 +204,8 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
                       role="option"
                       aria-selected={index === active}
                       className={index === active ? "active" : ""}
-                      onMouseDown={(event) => { event.preventDefault(); go(result); }}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => go(result)}
                       onMouseEnter={() => setActive(index)}
                     >
                       {result.game

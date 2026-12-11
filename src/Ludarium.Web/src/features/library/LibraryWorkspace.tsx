@@ -4,6 +4,7 @@ import { api, apiBlob, apiDownload, apiUpload, bytes, platformName } from "../..
 import type {
   Artifact,
   ArtifactDetails,
+  Library,
   ArtworkInfo,
   Claim,
   CollectionRule,
@@ -33,7 +34,7 @@ import type {
   GameEmulatorSettings,
 } from "../../api/types";
 import type { Route } from "../../app/routes";
-import { href, openGameDetails } from "../../app/routes";
+import { href, openFileDetails, openGameDetails } from "../../app/routes";
 import { Empty, LiveRegion, LoadFailure, Loading, Overlay, Skeleton } from "../../components/Overlay";
 import { PlatformVisual, platformPresentation } from "../../components/PlatformVisual";
 import { readLibraryDensity, readLibraryLayout, saveLibraryPreference } from "./libraryPreferences";
@@ -47,6 +48,7 @@ import { useConfirm } from "../../components/ConfirmDialog";
 import { sharedCollections, sharedRemotePlayers } from "../../api/sharedRequests";
 import { ArtworkPreview } from "../../components/ArtworkPreview";
 import { normalizeCoverPlatform, selectCoverPlatform } from "../../components/retailCover";
+import "./libraryWorkspace.css";
 /** A live native player session plus the affordances that session supports. */
 type NativeSession = {
   game: Game;
@@ -164,9 +166,9 @@ export function LibraryWorkspace({ route }: { route: Route }) {
       ) : section === "platforms" ? (
         <Platforms selected={route.id} />
       ) : section === "windows" ? (
-        <Files key={`windows:${route.id ?? ""}`} windows initialId={route.id} />
+        <Files key="windows" windows initialId={route.id} />
       ) : (
-        <Files key={`files:${route.id ?? ""}`} initialId={route.id} />
+        <Files key="files" initialId={route.id} />
       )}
     </>
   );
@@ -405,6 +407,7 @@ function Games({
   const [loadingGames, setLoadingGames] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [capabilityWarning, setCapabilityWarning] = useState("");
+  const [checkingPlay, setCheckingPlay] = useState(true);
   const [reloadVersion, setReloadVersion] = useState(0);
   const [artworkStatus, setArtworkStatus] = useState("");
   const [enriching, setEnriching] = useState(false);
@@ -413,6 +416,7 @@ function Games({
   const [deepLinkMessage, setDeepLinkMessage] = useState("");
   const [create, setCreate] = useState(false);
   const trigger = useRef<HTMLElement | null>(null);
+  const shelfScroll = useRef<number | null>(null);
   useEffect(() => { nativeSessionRef.current = nativeSession; }, [nativeSession]);
   // Leaving the workspace revokes the capability, which now also stops the running title.
   useEffect(() => () => {
@@ -424,6 +428,14 @@ function Games({
       setSelected(null);
       setDeepLinkState("idle");
       setDeepLinkMessage("");
+      if (shelfScroll.current !== null) {
+        const top = shelfScroll.current;
+        const frame = requestAnimationFrame(() => {
+          window.scrollTo({ top, behavior: "instant" });
+          shelfScroll.current = null;
+        });
+        return () => cancelAnimationFrame(frame);
+      }
       return;
     }
     const controller = new AbortController();
@@ -466,6 +478,7 @@ function Games({
     setData(null);
     setLoadError("");
     setCapabilityWarning("");
+    setCheckingPlay(true);
     try {
       const g = await api<Page<Game>>(`/games?${gamesQuery()}`, { signal });
       if (signal?.aborted) return;
@@ -517,7 +530,10 @@ function Games({
       if (signal?.aborted) return;
       setLoadError(error instanceof Error ? error.message : "The library could not be loaded.");
     } finally {
-      if (!signal?.aborted) setLoadingGames(false);
+      if (!signal?.aborted) {
+        setLoadingGames(false);
+        setCheckingPlay(false);
+      }
     }
   };
   useEffect(() => {
@@ -725,9 +741,10 @@ function Games({
       history.back();
       return;
     }
-    location.hash = initialPlatform
-      ? `${href("Library", "games")}&platform=${encodeURIComponent(initialPlatform)}`
-      : href("Library", "games");
+    const shelf = new URLSearchParams({ view: "games" });
+    if (initialPlatform) shelf.set("platform", initialPlatform);
+    if (initialPlayable) shelf.set("playable", "true");
+    location.hash = `#Library?${shelf}`;
   }
   return (
     <>
@@ -735,7 +752,7 @@ function Games({
         <nav className="library-platform-rail" aria-label="Browse games by platform">
           <a className={platform === "all" ? "active" : ""} aria-current={platform === "all" ? "page" : undefined} href={href("Library", "games")}>
             <span className="platform-rail-all">ALL</span>
-            <span><b>All games</b><small>{`${formatNumber(catalogTotal ?? platforms.reduce((total, item) => total + item.games, 0))} titles`}</small></span>
+            <span><b>All games</b>{catalogTotal !== null && <small>{countOf(catalogTotal, "title", "titles")}</small>}</span>
           </a>
           {platforms.map((item) => (
             <a className={platform === item.platform ? "active" : ""} aria-current={platform === item.platform ? "page" : undefined} href={`${href("Library", "games")}&platform=${encodeURIComponent(item.platform)}`} key={item.platform}>
@@ -956,7 +973,14 @@ function Games({
             {data.total === 1 ? "game" : "games"}
             {platform !== "all" ? ` on ${platformName(platform)}` : filtersActive ? " match your filters" : " across all platforms"}
           </span>
-          <small><span className="library-playable-count"><i aria-hidden="true" />{playabilitySummary ? `${formatNumber(playabilitySummary.ready)} of ${formatNumber(playabilitySummary.supported)} supported games have a playable copy · ${pagePlayableCount} runtime-ready on this page` : `${pagePlayableCount} ready to play on this page`}</span>{`Page ${page} of ${Math.max(1, Math.ceil(data.total / data.pageSize))}`}</small>
+          <small className="library-results-page">{`Page ${page} of ${Math.max(1, Math.ceil(data.total / data.pageSize))}`}</small>
+          <div className="library-results-readiness">
+            {playabilitySummary && <span className="library-coverage">
+              {playabilitySummary.supported > 0 && <meter aria-hidden="true" min={0} max={playabilitySummary.supported} value={playabilitySummary.ready} />}
+              <span>{`${formatNumber(playabilitySummary.ready)} of ${formatNumber(playabilitySummary.supported)} supported games have a playable copy`}</span>
+            </span>}
+            <span>{checkingPlay ? "Checking play readiness…" : capabilityWarning ? "Play readiness is incomplete" : `${formatNumber(pagePlayableCount)} ready to play on this page`}</span>
+          </div>
         </div>
       )}
       {loadingGames ? (
@@ -970,18 +994,8 @@ function Games({
           title={filtersActive ? "No games match these filters" : "No games yet"}
           text={filtersActive ? "Clear the active filters to return to your complete library." : "Run a scan to identify games, or add one manually."}
           action={
-            <button className="primary" onClick={() => {
-              if (query || platform !== "all") {
-                setSearchInput("");
-                setQuery("");
-                setPlatform("all");
-                setPage(1);
-                location.hash = href("Library", "games");
-              } else {
-                setCreate(true);
-              }
-            }}>
-              {query || platform !== "all" ? "Clear filters" : "Add a game"}
+            <button className="primary" onClick={filtersActive ? resetFilters : () => setCreate(true)}>
+              {filtersActive ? "Clear filters" : "Add a game"}
             </button>
           }
           visual="library"
@@ -1005,10 +1019,11 @@ function Games({
             launching={launchingId === game.id}
             onOpen={(source) => {
               trigger.current = source;
+              shelfScroll.current = window.scrollY;
               setLaunchedSession(null);
               setLaunchMessage("");
               setSelected(game);
-              openGameDetails(game.id, platform);
+              openGameDetails(game.id, platform, initialPlayable);
             }}
             onBrowserPlay={(source) => void launchBrowserGame(game, source)}
             onNativePlay={(source) => void launchNativeGame(game, source)}
@@ -1083,7 +1098,7 @@ function GameTile({ game, releases, coverPlatform, capability, nativeCapability,
       <span className="visually-hidden">{`Select ${game.title}`}</span>
     </label>
     <button className="game-card" aria-label={`View details for ${game.title}`} onClick={(event) => onOpen(event.currentTarget)}>
-      <Cover gameId={game.id} title={game.title} platform={coverPlatform ?? platformIds[0]} />
+      <Cover gameId={game.id} title={game.title} platform={selectCoverPlatform(platformIds, coverPlatform)} />
       <span className="game-card-copy">
         <b data-l10n="off">{game.title}</b>
         <small>{platforms.length ? platforms.join(" · ") : "Platform not identified"}</small>
@@ -1277,7 +1292,7 @@ function GameDrawer({
   const [deletingGame, setDeletingGame] = useState(false);
   const [deleteMessage, setDeleteMessage] = useState("");
   const artworkInput = useRef<HTMLInputElement>(null);
-  const artworkPlatform = selectedPlatform ?? releases[0]?.platform ?? undefined;
+  const artworkPlatform = selectCoverPlatform(releases.map((release) => release.platform), selectedPlatform);
   // Artwork is chosen per platform, and the platform comes from the releases. Waiting for them
   // means the artwork is asked for once, with its platform, instead of once without and once with —
   // which used to send every other detail request twice as well.
@@ -2142,9 +2157,9 @@ function Files({
   const [selected, setSelected] = useState<ArtifactDetails | null>(null);
   const [loadError, setLoadError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [detailAttempt, setDetailAttempt] = useState(0);
   const [reloadVersion, setReloadVersion] = useState(0);
   const trigger = useRef<HTMLElement | null>(null);
-  const deepLinkOpened = useRef(false);
   useEffect(() => {
     let live = true;
     const query = windows ? `PC/${q}` : q;
@@ -2152,19 +2167,10 @@ function Files({
       () =>
         api<Page<Artifact>>(
           `/artifacts?q=${encodeURIComponent(query)}&page=${page}&pageSize=50`,
-        ).then(async (d) => {
+        ).then((d) => {
           if (!live) return;
           setData(d);
           setLoadError("");
-          if (initialId && !deepLinkOpened.current) {
-            deepLinkOpened.current = true;
-            try {
-              const details = await api<ArtifactDetails>(`/artifacts/${initialId}`);
-              if (live) setSelected(details);
-            } catch (error) {
-              if (live) setDetailError(error instanceof Error ? error.message : "The file details could not be opened.");
-            }
-          }
         }).catch((error) => {
           if (live) setLoadError(error instanceof Error ? error.message : "Files could not be loaded.");
         }),
@@ -2172,12 +2178,23 @@ function Files({
     );
     return () => { live = false; clearTimeout(t); };
   }, [q, page, reloadVersion]);
-  const inspect = (id: string, el: HTMLElement) => {
-    trigger.current = el;
+  useEffect(() => {
+    setSelected(null);
     setDetailError("");
-    api<ArtifactDetails>(`/artifacts/${id}`).then(setSelected)
-      .catch((error) => setDetailError(error instanceof Error ? error.message : "The file details could not be opened."));
-  };
+    if (!initialId) return;
+    const controller = new AbortController();
+    void api<ArtifactDetails>(`/artifacts/${initialId}`, { signal: controller.signal }).then((details) => {
+      if (!controller.signal.aborted) setSelected(details);
+    }).catch((error) => {
+      if (!controller.signal.aborted) setDetailError(error instanceof Error ? error.message : "The file details could not be opened.");
+    });
+    return () => controller.abort();
+  }, [initialId, detailAttempt]);
+  function closeFileDetails() {
+    setSelected(null);
+    if (history.state?.ludariumOverlay === "file" && history.state?.ludariumOverlayFrom) history.back();
+    else location.hash = href("Library", windows ? "windows" : "files");
+  }
   return (
     <>
       {!windows && (
@@ -2189,7 +2206,7 @@ function Files({
           </span>
         </div>
       )}
-      <div className="collection-toolbar">
+      <div className="collection-toolbar file-toolbar">
         <label className="field search-field">
           <span>{windows ? "Find installers in PC folders" : "Find files or paths"}</span>
           <input
@@ -2206,7 +2223,9 @@ function Files({
           {data ? countOf(data.total, "file", "files") : "Counting files…"}
         </span>
       </div>
-      {detailError && <div className="library-load-notice error" role="alert"><span><strong>File details could not be opened.</strong> {detailError}</span></div>}
+      {initialId && !selected && !detailError && <p role="status">Opening file details…</p>}
+      {detailError && <div className="library-load-notice error" role="alert"><span><strong>File details could not be opened.</strong> {detailError}</span>
+        <button className="secondary compact" onClick={() => setDetailAttempt((attempt) => attempt + 1)}>Try again</button></div>}
       {loadError && !data ? (
         <LoadFailure title={windows ? "Windows installers couldn’t be loaded" : "Files couldn’t be loaded"} text={loadError} onRetry={() => setReloadVersion((value) => value + 1)} />
       ) : !data ? (
@@ -2228,7 +2247,10 @@ function Files({
           {data.items.map((a) => (
             <button
               key={a.id}
-              onClick={(e) => inspect(a.id, e.currentTarget)}
+              onClick={(event) => {
+                trigger.current = event.currentTarget;
+                openFileDetails(a.id, windows);
+              }}
             >
               <span>
                 <b data-l10n="off">{a.relativePath.split("/").pop()}</b>
@@ -2255,7 +2277,7 @@ function Files({
       {selected && (
         <FileDrawer
           data={selected}
-          onClose={() => setSelected(null)}
+          onClose={closeFileDetails}
           returnFocus={trigger.current}
         />
       )}
@@ -2272,6 +2294,18 @@ function FileDrawer({
   returnFocus: HTMLElement | null;
 }) {
   const a = data.artifact;
+  const [libraryNames, setLibraryNames] = useState<Map<string, string>>(new Map());
+  const hasOtherLibraries = data.duplicates.some((copy) => copy.libraryId && copy.libraryId !== data.library.id);
+  useEffect(() => {
+    if (!hasOtherLibraries) return;
+    const controller = new AbortController();
+    void api<Library[]>("/libraries", { signal: controller.signal }).then((libraries) => {
+      if (!controller.signal.aborted) setLibraryNames(new Map(libraries.map((library) => [library.id, library.name])));
+    }).catch(() => undefined); // The library ID still distinguishes identical paths when a name is unavailable.
+    return () => controller.abort();
+  }, [hasOtherLibraries]);
+  const identity = data.contentBlob;
+  const sha256 = identity?.sha256 ?? a.sha256;
   return (
     <Overlay
       title={a.relativePath.split("/").pop() || a.relativePath}
@@ -2300,18 +2334,46 @@ function FileDrawer({
           <b>{a.state}</b>
         </span>
       </div>
+      <DetailSection title="Content identity">
+        <dl className="artifact-hashes">
+          <div><dt>SHA-256</dt><dd>{sha256 ? <code data-l10n="off">{sha256}</code> : "No recorded hash"}</dd></div>
+          {identity?.sha1 && <div><dt>SHA-1</dt><dd><code data-l10n="off">{identity.sha1}</code></dd></div>}
+          {identity?.crc32 && <div><dt>CRC32</dt><dd><code data-l10n="off">{identity.crc32}</code></dd></div>}
+          <div><dt>Content hash verified</dt><dd>{identity?.verifiedAt
+            ? <time dateTime={identity.verifiedAt}>{formatDateTime(identity.verifiedAt)}</time> : "Not recorded"}</dd></div>
+          <div><dt>File last seen</dt><dd>{a.lastSeenAt
+            ? <time dateTime={a.lastSeenAt}>{formatDateTime(a.lastSeenAt)}</time> : "Not recorded"}</dd></div>
+        </dl>
+      </DetailSection>
       <DetailSection title="Related files">
         <p>
-          {`${countOf(data.bundles.length, "related-file group", "related-file groups")} · ${countOf(data.archiveMembers.length, "archive entry", "archive entries")} · ${countOf(data.duplicates.length, "exact duplicate", "exact duplicates")}.`}
+          <span>{countOf(data.bundles.length, "related-file group", "related-file groups")}</span>
+          {sha256 && <> · <span>{countOf(data.duplicates.length, "exact duplicate", "exact duplicates")}</span></>}
         </p>
         {data.bundles.map((b) => (
-          <div className="detail-row" key={b.id}>
-            <span>
-              <b>{b.name}</b>
-              <small>{`${countOf(b.members.length, "related file", "related files")} · ${b.state}`}</small>
-            </span>
-          </div>
+          <section key={b.id} className="artifact-bundle">
+            <h4 data-l10n="off">{b.name}</h4>
+            <p><span>{b.kind}</span> · <span>{b.state}</span></p>
+            {b.findings.length > 0 && <EvidenceList title="Bundle findings" items={b.findings} render={(finding) =>
+              <li key={finding}><span data-l10n="off">{finding}</span></li>} />}
+            <EvidenceList title="Bundle members" items={b.members} render={(member) => <li key={`${member.sequence}-${member.artifactId}`}>
+              {member.artifactId === a.id ? <b data-l10n="off">{a.relativePath}</b>
+                : <a href={href("Library", "files", member.artifactId)} data-l10n="off">{member.evidence || member.artifactId}</a>}
+              <small><span>{member.role}</span>{member.required !== undefined && <> · <span>{member.required ? "Required member" : "Optional member"}</span></>}</small>
+            </li>} />
+          </section>
         ))}
+        {data.archiveMembers.length > 0 && <EvidenceList title="Archive entries" items={data.archiveMembers} render={(member) => <li key={member.id}>
+          <code data-l10n="off">{member.path}</code>
+          <small>{member.isDirectory ? "Directory" : bytes(member.uncompressedSize)}{member.unsafePath && <> · <span>Unsafe archive path</span></>}</small>
+        </li>} />}
+        {a.mediaType === "Archive" && !data.archiveMembers.length && <p>No archive inventory was recorded.</p>}
+        {data.duplicates.length > 0 && <EvidenceList title="Exact duplicate locations" items={data.duplicates} render={(copy) => <li key={copy.id}>
+          <a data-l10n="off" href={href("Library", "files", copy.id)}>{copy.relativePath}</a>
+          <small>{copy.libraryId && <><span data-l10n="off">{copy.libraryId === data.library.id ? data.library.name : libraryNames.get(copy.libraryId) ?? copy.libraryId}</span> · </>}
+            <span>{copy.state}</span> · {bytes(copy.size)}</small>
+        </li>} />}
+        {!sha256 && <p>Exact duplicates require a recorded SHA-256 hash.</p>}
       </DetailSection>
       {data.findings.length > 0 && (
         <DetailSection title="Needs attention">
@@ -2328,8 +2390,6 @@ function FileDrawer({
       <details>
         <summary>Technical details</summary>
         <div className="technical">
-          <h4>Content identity</h4>
-          <code>{a.sha256 || "Not hashed by the current scan policy"}</code>
           <h4>Why Ludarium thinks this</h4>
           {data.evidence.map((e, i) => (
             <div className="detail-row" key={i}>
@@ -2343,6 +2403,16 @@ function FileDrawer({
       </details>
     </Overlay>
   );
+}
+function EvidenceList<T>({ title, items, render }: { title: string; items: T[]; render: (item: T) => React.ReactNode }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
+  const visible = items.slice((page - 1) * pageSize, page * pageSize);
+  return <details className="artifact-evidence" open={items.length <= 6}>
+    <summary><span>{title}</span> ({formatNumber(items.length)})</summary>
+    <ul>{visible.map(render)}</ul>
+    {items.length > pageSize && <Pager data={{ items: visible, total: items.length, pageNumber: page, pageSize }} page={page} setPage={setPage} />}
+  </details>;
 }
 function Pager<T>({
   data,

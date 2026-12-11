@@ -44,7 +44,8 @@ const group = (state) => {
     estimatedBytes: 940_000_000, library: "Handhelds", platform: "psvita",
     pathPattern: "PS Vita/Review/*", oldestAt: now, newestAt: now,
     recommendedAction: state === "Resolved" ? "Inspect the recorded decision" : "Verify the companion files with a scan",
-    reviewIds: [item.id], resolution: item.resolution, resolvedAt: item.resolvedAt, totalCount: state === "Open" ? 2 : 1,
+    reviewIds: state === "Open" ? [item.id, "20000000-0000-0000-0000-000000000004"] : [item.id],
+    resolution: item.resolution, resolvedAt: item.resolvedAt, totalCount: state === "Open" ? 2 : 1,
   };
 };
 
@@ -59,7 +60,7 @@ function coverSvg(index) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 960"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="hsl(${hue} 78% 58%)"/><stop offset="1" stop-color="hsl(${(hue + 54) % 360} 62% 17%)"/></linearGradient></defs><rect width="750" height="960" rx="28" fill="url(#g)"/><path d="M80 710 275 380l118 170 96-135 181 295z" fill="#fff" opacity=".18"/><circle cx="565" cy="235" r="112" fill="#fff" opacity=".14"/><rect x="78" y="782" width="594" height="18" rx="9" fill="#fff" opacity=".72"/><rect x="78" y="825" width="402" height="12" rx="6" fill="#fff" opacity=".35"/></svg>`;
 }
 
-createServer((request, response) => {
+export const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
   const path = url.pathname.replace(/^\/api\/v1/, "");
   if (request.method === "OPTIONS") return json(response, {});
@@ -74,13 +75,21 @@ createServer((request, response) => {
   if (path === "/wishlist") return json(response, { items: wishlistItems, pageNumber: 1, pageSize: 24, total: wishlistItems.length });
   if (/^\/wishlist\/[^/]+\/artwork$/.test(path)) return json(response, null, 404);
   if (path === "/collections" || path === "/tags" || path === "/system/remote-players") return json(response, path === "/system/remote-players" ? {} : []);
-  if (path === "/games" && url.searchParams.get("pageSize") === "1") return json(response, { items: [], page: 1, pageSize: 1, total: games.length });
-  if (path === "/games") return json(response, { items: games, page: 1, pageSize: 48, total: games.length });
+  if (path === "/games" || path === "/artifacts") {
+    const query = url.searchParams.get("q")?.toLowerCase() ?? "";
+    const platform = url.searchParams.get("platform");
+    const filtered = path === "/artifacts" || url.searchParams.get("favorite") === "true" || url.searchParams.get("playable") === "true"
+      ? []
+      : games.filter((game) => game.title.toLowerCase().includes(query) && (!platform || releases.some((release) => release.gameId === game.id && release.platform === platform)));
+    const page = Number(url.searchParams.get("page") ?? 1);
+    const pageSize = Number(url.searchParams.get("pageSize") ?? 48);
+    return json(response, { items: filtered.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: filtered.length });
+  }
   if (path === "/releases") {
     const gameId = url.searchParams.get("gameId");
     return json(response, gameId ? releases.filter((release) => release.gameId === gameId) : releases);
   }
-  if (path === "/games/play-capabilities") return json(response, []);
+  if (path === "/games/recently-played" || /^\/games\/(?:[a-z0-9]+-)?play-capabilities$/.test(path)) return json(response, []);
   const gameDetail = path.match(/^\/games\/([^/]+)$/);
   if (request.method === "GET" && gameDetail) {
     const game = games.find((item) => item.id === gameDetail[1]);
@@ -114,6 +123,14 @@ createServer((request, response) => {
     return json(response, { items: [item], page: 1, pageSize: 200, total: 1 });
   }
   if (path === "/review-groups") return json(response, [group(url.searchParams.get("state") ?? "Open")]);
+  if (request.method === "POST" && path === "/review-groups/preview") {
+    const selected = group("Open");
+    return json(response, {
+      reviews: selected.reviewIds.length, artifacts: 1, bytes: selected.estimatedBytes,
+      libraries: [selected.library], platforms: [selected.platform],
+      samplePaths: ["PS Vita/Review/companion.bin"], alreadyResolved: 0,
+    });
+  }
   // The paged, filtered group search Attention reads since 0.4: one page holding the single group.
   if (path === "/review-group-items") {
     const items = [group(url.searchParams.get("state") ?? "Open")];
@@ -122,4 +139,4 @@ createServer((request, response) => {
   if (request.method === "POST" && ["/review-groups/resolve", "/review-groups/defer", "/review-groups/reopen", "/review-groups/apply"].includes(path)) return json(response, { id: "30000000-0000-0000-0000-000000000001" });
   if (request.method === "POST" && (/^\/review-items\/.+\/(?:defer|reopen)$/.test(path) || /^\/review-operations\/.+\/undo$/.test(path))) return json(response, {});
   return json(response, []);
-}).listen(port, "127.0.0.1", () => console.log(`Visual audit API listening on http://127.0.0.1:${port}`));
+}).listen(port, "127.0.0.1", () => console.log(`Visual audit API listening on http://127.0.0.1:${server.address().port}`));

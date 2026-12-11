@@ -11,7 +11,7 @@ public sealed class PlayJsSupplyChainTests
 
         Assert.Equal(standard, unraid);
         Assert.Contains("FROM emscripten/emsdk:4.0.1@sha256:b768192dc2511004995863f9ef910c3e22f700e24d587f0a092d65b872d3b29f AS playjs", standard, StringComparison.Ordinal);
-        Assert.Contains("PLAYJS_SOURCE_COMMIT=d44bfa1814b729d4a3ed3c6c3a945432d5ee5bbe", standard, StringComparison.Ordinal);
+        Assert.Contains("PLAYJS_SOURCE_COMMIT=1f27232772e484bfb79364b751b84f41f4c87481", standard, StringComparison.Ordinal);
         Assert.Contains("git fetch --depth 1 origin \"${PLAYJS_SOURCE_COMMIT}\"", standard, StringComparison.Ordinal);
         Assert.Contains("test \"$(git rev-parse HEAD)\" = \"${PLAYJS_SOURCE_COMMIT}\"", standard, StringComparison.Ordinal);
         Assert.Contains("git submodule update --init --recursive", standard, StringComparison.Ordinal);

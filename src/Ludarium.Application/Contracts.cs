@@ -97,7 +97,7 @@ public sealed record SystemMetricsCounts(int QueuedJobs, int ActiveJobs, int Fai
     long ReviewEstimatedBytes, int ArtworkNeedingReview, decimal AverageArtworkQuality);
 public sealed record ArtifactDetails(Artifact Artifact, LibraryRoot Library, IReadOnlyList<Evidence> Evidence,
     IReadOnlyList<ArchiveMember> ArchiveMembers, IReadOnlyList<Bundle> Bundles,
-    IReadOnlyList<Finding> Findings, IReadOnlyList<Artifact> Duplicates);
+    IReadOnlyList<Finding> Findings, IReadOnlyList<Artifact> Duplicates, ContentBlob? ContentBlob = null);
 public sealed record NativeLaunchCandidate(Guid ArtifactId, string RelativePath, long Size, bool SourceReadOnly);
 public sealed record StorageSummary(long TotalBytes, long DuplicateBytes, IReadOnlyList<PlatformSummary> Platforms,
     IReadOnlyList<LibraryStorageSummary> Libraries);

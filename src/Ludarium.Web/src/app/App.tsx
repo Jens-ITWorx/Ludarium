@@ -71,11 +71,11 @@ export function App() {
   useEffect(() => {
     if (authenticated) void refresh();
   }, [authenticated]);
+  const pageDetail = route.page === "Library" && ["games", "files", "windows"].includes(route.section) ? undefined : route.id;
   useEffect(() => {
-    // Hash navigation has no matching document anchors, so browsers otherwise
-    // retain the previous workspace's scroll position.
+    // Games and files open over their results. Changing only that drawer preserves the reading position.
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
-  }, [authenticated, route.page, route.section, route.id, route.filter]);
+  }, [authenticated, route.page, route.section, pageDetail, route.filter, route.playable]);
   if (!authenticated)
     return (
       <Login

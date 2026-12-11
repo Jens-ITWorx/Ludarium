@@ -1188,7 +1188,7 @@ svg {
   .library-settings article { padding: 16px 14px; }
   .library-health-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .search-dialog { width: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
-  .search-dialog > label { height: 66px; padding-inline: 18px; }
+  .search-dialog > .search-field-row { height: 66px; padding-inline: 18px; }
   .search-results { max-height: none; padding: 12px; }
   .result-group [role="option"] { min-height: 66px; padding: 7px 10px; }
 }
@@ -1304,7 +1304,7 @@ svg {
   box-shadow: var(--shadow);
   overflow: hidden;
 }
-.search-dialog > label {
+.search-dialog > .search-field-row {
   height: 58px;
   display: flex;
   align-items: center;
@@ -5817,7 +5817,7 @@ a.calm-row > span:last-child { color: var(--muted); font-size: 16px; }
 label.field > small { color: var(--muted); font-size: 11px; }
 
 /* The search field shows where focus is: the input itself draws no ring, so its row does. */
-.search-dialog > label:focus-within { background: var(--tint-soft); box-shadow: inset 0 -2px 0 var(--accent); }
+.search-dialog > .search-field-row:focus-within { background: var(--tint-soft); box-shadow: inset 0 -2px 0 var(--accent); }
 .search-dialog input:focus-visible { outline: none; }
 
 /* Files: columns may shrink instead of pushing the page sideways on a tablet. */

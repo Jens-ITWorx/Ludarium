@@ -1509,7 +1509,17 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
           }
         }
       }
@@ -5590,6 +5600,66 @@
           }
         }
       },
+      "ArtifactDetails": {
+        "required": [
+          "artifact",
+          "library",
+          "evidence",
+          "archiveMembers",
+          "bundles",
+          "findings",
+          "duplicates"
+        ],
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/Artifact"
+          },
+          "library": {
+            "$ref": "#/components/schemas/LibraryRoot"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "archiveMembers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveMember"
+            }
+          },
+          "bundles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bundle"
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "duplicates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          },
+          "contentBlob": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContentBlob"
+              }
+            ]
+          }
+        }
+      },
       "ArtifactState": {
         "enum": [
           "Present",
@@ -6151,6 +6221,50 @@
           "High",
           "Deterministic"
         ]
+      },
+      "ContentBlob": {
+        "required": [
+          "id",
+          "size",
+          "sha256",
+          "sha1",
+          "crc32",
+          "verifiedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "size": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "sha1": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "crc32": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "verifiedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "CreateGame": {
         "required": [
@@ -7958,7 +8072,10 @@
           "bytes",
           "detectedPlatforms",
           "lastFullScan",
-          "lastIncrementalScan"
+          "lastIncrementalScan",
+          "hashedArtifacts",
+          "unhashedBytes",
+          "lastIntegrityScan"
         ],
         "type": "object",
         "properties": {
@@ -8004,6 +8121,29 @@
             "format": "date-time"
           },
           "lastIncrementalScan": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "hashedArtifacts": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "unhashedBytes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "lastIntegrityScan": {
             "type": [
               "null",
               "string"

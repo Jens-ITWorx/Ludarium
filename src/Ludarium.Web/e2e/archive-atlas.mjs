@@ -89,8 +89,18 @@ try {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     if (overflow > 1) throw new Error(`${viewport.name}: document overflows by ${overflow}px`);
     const tiles = atlas.locator(".archive-atlas-map li:visible");
-    const expectedTiles = viewport.width <= 700 ? 5 : 7;
+    const expectedTiles = 5; // Four independently browsable platforms, plus their combined remainder.
     if (await tiles.count() !== expectedTiles) throw new Error(`${viewport.name}: expected ${expectedTiles} visible atlas regions, found ${await tiles.count()}`);
+    for (const platform of ["windows", "ps5", "switch", "psvita"]) {
+      if (await tiles.locator(`a[href="#Library?view=games&platform=${platform}"]`).count() !== 1)
+        throw new Error(`${viewport.name}: missing shelf link for ${platform}`);
+    }
+
+    const grouped = tiles.locator('a[href="#Library?view=platforms"]');
+    await grouped.focus();
+    const ledger = atlas.locator(".archive-atlas-ledger");
+    if (await ledger.locator("dd").nth(1).innerText() !== "150" || await ledger.locator('a[href="#Library?view=platforms"]').count() !== 1)
+      throw new Error(`${viewport.name}: grouped region must retain all 150 games and link to the platform overview`);
 
     await tiles.nth(1).locator("a").focus();
     const selectedLabel = await tiles.nth(1).locator(".archive-atlas-tile-copy b").innerText();

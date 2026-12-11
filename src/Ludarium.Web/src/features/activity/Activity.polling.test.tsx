@@ -18,10 +18,10 @@ const scan = (state: string) => ({
 });
 const library = { id: "library-1", name: "Handhelds", enabled: true, isAvailable: true, isReadOnly: true, hasEntries: true };
 
-function serve({ scans = [] as unknown[], defaultScanMode = "Quick", health = [] as unknown[], status = {} as Record<string, unknown> } = {}) {
+function serve({ scans = [] as unknown[], libraries = [library], defaultScanMode = "Quick", health = [] as unknown[], status = {} as Record<string, unknown> } = {}) {
   apiMock.mockImplementation((path: string) => {
     if (path === "/scans") return Promise.resolve(scans);
-    if (path === "/libraries") return Promise.resolve([library]);
+    if (path === "/libraries") return Promise.resolve(libraries);
     if (path === "/libraries/health") return Promise.resolve(health);
     if (path === "/jobs") return Promise.resolve([]);
     if (path === "/system/status") return Promise.resolve({ hashedArtifacts: 1, presentArtifacts: 1, activeScans: 0, ...status });
@@ -93,6 +93,24 @@ describe("Activity live updates", () => {
     const recent = screen.getByRole("heading", { name: "Recent scans" });
     const coverage = screen.getByRole("heading", { name: "Scan coverage" });
     expect(coverage.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows recorded hashes per source and keeps dormant work out of the active backlog action", async () => {
+    serve({
+      libraries: [library, { ...library, id: "archive", name: "Cold archive", enabled: false }],
+      health: [
+        { libraryId: library.id, artifacts: 3, hashedArtifacts: 1, unhashedBytes: 120, lastIntegrityScan: "2026-08-22T18:00:00Z" },
+        { libraryId: "archive", artifacts: 20, hashedArtifacts: 4, unhashedBytes: 900, lastIntegrityScan: null },
+      ],
+    });
+    render(<Activity section="scans" />);
+    await flush();
+    expect(screen.getByText("1 of 3 present files have a recorded SHA-256.")).toBeInTheDocument();
+    expect(screen.getByText("4 of 20 present files have a recorded SHA-256.")).toBeInTheDocument();
+    expect(screen.getByText("Dormant")).toBeInTheDocument();
+    expect(screen.getByText(/Integrity checked /)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Manage hash backlog" })).toHaveAttribute("href", "#Settings?view=scanning");
+    expect(apiMock.mock.calls.every(([, options]) => options?.method !== "POST")).toBe(true);
   });
 });
 

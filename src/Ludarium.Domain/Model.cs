@@ -46,7 +46,8 @@ public sealed record LibraryRoot(
 }
 
 public sealed record LibraryHealthSummary(Guid LibraryId, long Artifacts, long Games, long Bytes,
-    IReadOnlyList<string> DetectedPlatforms, DateTimeOffset? LastFullScan, DateTimeOffset? LastIncrementalScan);
+    IReadOnlyList<string> DetectedPlatforms, DateTimeOffset? LastFullScan, DateTimeOffset? LastIncrementalScan,
+    long HashedArtifacts, long UnhashedBytes, DateTimeOffset? LastIntegrityScan);
 
 public sealed record Artifact(
     Guid Id, Guid LibraryId, string RelativePath, long Size, DateTimeOffset ModifiedAt,

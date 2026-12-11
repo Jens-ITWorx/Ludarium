@@ -147,7 +147,7 @@ public sealed class ScanCoordinator(ILudariumStore store, IReadOnlyLibraryFileSy
                     continue;
                 }
                 // A file that was missing and has come back must be recorded as present again, and an
-                // integrity scan rehashes regardless of timestamps (docs/06_SCAN_ENGINE.md): content can
+                // integrity scan rehashes regardless of timestamps (docs/design/scan-engine.md): content can
                 // change while its size and modification time stay the same.
                 var restored = existing?.State == ArtifactState.Missing;
                 var sameBytes = scan.Mode != ScanMode.Integrity && !restored &&

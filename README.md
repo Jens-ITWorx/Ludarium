@@ -6,9 +6,9 @@ Ludarium is a local-first catalog for ROMs, disc images and archived Windows
 installers. It reads your source folders, connects related files and shows
 the evidence behind each match. Run it on Unraid or another Docker host.
 
-[Interface](#explore-the-interface) · [Features](#what-you-can-do) · [Quick start](#quick-start) · [Architecture](#architecture)
+[Interface](#explore-the-interface) · [Features](#what-you-can-do) · [Quick start](#quick-start) · [Architecture](#architecture) · [Development](#development) · [Documentation](docs/README.md)
 
-![Ludarium home showing recently added titles, platform groups, and archive review priorities](docs/screenshots/living-archive-audit/audit-home-desktop.png)
+![Ludarium home showing recently added titles, platform groups, and archive review priorities](docs/screenshots/home-desktop.png)
 
 ## Explore the interface
 
@@ -18,12 +18,12 @@ These screenshots were captured from **Ludarium 0.4.47-rc.1** using a fictional 
 
 Find a title, narrow the list by platform, and open the record to inspect its versions and supporting files.
 
-![Ludarium library with search filters and fictional game covers](docs/screenshots/living-archive-audit/audit-library-desktop.png)
+![Ludarium library with search filters and fictional game covers](docs/screenshots/library-desktop.png)
 
 <details>
 <summary>See the library on a phone</summary>
 
-<img src="docs/screenshots/living-archive-audit/audit-library-mobile.png" width="390" alt="Ludarium mobile library with compact filters and a two-column cover grid">
+<img src="docs/screenshots/library-mobile.png" width="390" alt="Ludarium mobile library with compact filters and a two-column cover grid">
 
 </details>
 
@@ -31,7 +31,7 @@ Find a title, narrow the list by platform, and open the record to inspect its ve
 
 Use **Attention** to review incomplete bundles and other findings with the scan evidence beside each decision.
 
-![Ludarium attention view showing a synthetic incomplete bundle](docs/screenshots/living-archive-audit/audit-attention-desktop.png)
+![Ludarium attention view showing a synthetic incomplete bundle](docs/screenshots/attention-desktop.png)
 
 ## What you can do
 
@@ -51,18 +51,21 @@ cataloging pipeline.
 
 ## Quick start
 
-You need Docker with Compose, three directories to expose as read-only libraries, and two independent
-random secrets of at least 32 characters.
+You need Docker with Compose, three existing source directories and a separate writable directory for
+Ludarium's data. Use two independent random secrets of at least 32 characters.
 
 ```sh
 cp deploy/.env.example deploy/.env
-# Edit deploy/.env: set POSTGRES_PASSWORD, LUDARIUM_ADMIN_TOKEN and your library paths.
-docker compose --env-file deploy/.env -f deploy/compose.yml up -d --build
+# In deploy/.env set POSTGRES_PASSWORD, LUDARIUM_ADMIN_TOKEN and LUDARIUM_DATA_ROOT.
+# Set GAMES_LIBRARY, PS4_LIBRARY and PS5_LIBRARY to existing directories on the Docker host.
+docker compose --env-file deploy/.env -f deploy/compose.yml up -d --build --wait
 ```
 
-Open `http://localhost:1230`. Check liveness at `/health/live` and database readiness at
-`/health/ready`. API routes require `Authorization: Bearer <LUDARIUM_ADMIN_TOKEN>`; the web interface
-stores that token in the browser session after you enter it.
+Open `http://localhost:1230` and sign in with the administrator token. In **Settings → Libraries**,
+choose **Add library** and enter a container path such as `/library/games`. The other two mounts appear
+at `/library/ps4` and `/library/ps5`. Verify the source, then open **Activity → Scans** and start a
+Quick scan. Games appear in **Library** as the catalog fills. You can set a password in Settings for
+future visits. The readiness endpoint is `/health/ready`.
 
 Before scanning, confirm in the container details that every `/library/*` mount is read-only. The
 application refuses unsafe paths and does not need write access to your originals. See
@@ -112,15 +115,42 @@ Preserve manual decisions and application state during upgrades. Keep a backup o
 
 ## Development
 
-The backend targets .NET 10, the UI uses React 19 and Vite, and controller helpers use Python's standard
-library. Run the complete source-only validation without Docker privileges:
+The backend targets .NET 10 (ASP.NET Core, PostgreSQL), the interface uses React 19, TypeScript and
+Vite, and the emulator sidecar controllers use Python's standard library.
+
+```text
+src/
+  Ludarium.Domain/          entities and invariants, no dependencies
+  Ludarium.Application/     use cases, policies and ports
+  Ludarium.Infrastructure/  PostgreSQL store, file system, analyzers, metadata providers
+  Ludarium.Api/             REST API, live progress stream, durable background jobs, hosts the web app
+  Ludarium.HealthCheck/     container health probe
+  Ludarium.Web/             React interface
+tests/                      unit, integration, architecture, controller and end-to-end tests
+fixtures/                   synthetic libraries and catalogs used by the tests
+deploy/                     Compose files, Unraid templates, sidecars and release gates
+docs/                       design reference, decision records and safety invariants
+```
+
+Common commands:
+
+```sh
+dotnet build Ludarium.slnx
+dotnet test tests/Ludarium.UnitTests
+dotnet test tests/Ludarium.IntegrationTests      # needs Docker for PostgreSQL Testcontainers
+cd src/Ludarium.Web && npm ci && npm test
+```
+
+The complete source-only validation runs without Docker privileges:
 
 ```sh
 sh deploy/run-managed-validation.sh source
 ```
 
-The canonical development repository also contains hardened image and release gates for trusted
-revisions. The public validation workflow deliberately needs no Docker daemon or deployment secrets.
+Image, runtime and release gates live in `deploy/` and are described in
+[`deploy/README.md`](deploy/README.md) and [`deploy/PROJECT_RELEASE.md`](deploy/PROJECT_RELEASE.md).
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and the [safety invariants](docs/safety-invariants.md)
+before opening a pull request.
 
 ## Project status and licensing
 

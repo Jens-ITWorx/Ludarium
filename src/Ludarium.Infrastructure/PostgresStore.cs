@@ -510,17 +510,19 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
     {
         const string sql = """
             SELECT l.id,coalesce(a.artifacts,0),coalesce(g.games,0),coalesce(a.bytes,0),coalesce(a.platforms,ARRAY[]::text[]),
-                s.last_full,s.last_incremental
+                s.last_full,s.last_incremental,a.hashed,a.unhashed_bytes,s.last_integrity
             FROM library_roots l
             LEFT JOIN LATERAL (
-                SELECT count(*)::bigint artifacts,coalesce(sum(size),0)::bigint bytes,
+                SELECT count(*)::bigint artifacts,coalesce(sum(size),0)::bigint bytes,count(sha256) hashed,
+                    coalesce(sum(size) FILTER (WHERE sha256 IS NULL),0)::bigint unhashed_bytes,
                     array_agg(DISTINCT data->>'platform') FILTER (WHERE data->>'platform' IS NOT NULL) platforms
                 FROM artifacts WHERE library_id=l.id AND data->>'state'='0'
             ) a ON true
             LEFT JOIN LATERAL (SELECT count(*)::bigint games FROM game_library_links WHERE library_id=l.id) g ON true
             LEFT JOIN LATERAL (
                 SELECT max((data->>'finishedAt')::timestamptz) FILTER (WHERE data->>'mode' IN ('1','2') AND data->>'state'='6') last_full,
-                    max((data->>'finishedAt')::timestamptz) FILTER (WHERE data->>'mode'='0' AND data->>'state'='6') last_incremental
+                    max((data->>'finishedAt')::timestamptz) FILTER (WHERE data->>'mode'='0' AND data->>'state'='6') last_incremental,
+                    max((data->>'finishedAt')::timestamptz) FILTER (WHERE data->>'mode'='2' AND data->>'state'='6') last_integrity
                 FROM scan_runs WHERE library_id=l.id
             ) s ON true
             ORDER BY l.name
@@ -531,7 +533,8 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         while (await reader.ReadAsync(ct))
             result.Add(new(reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
                 reader.GetFieldValue<string[]>(4), reader.IsDBNull(5) ? null : reader.GetFieldValue<DateTimeOffset>(5),
-                reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6)));
+                reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6), reader.GetInt64(7), reader.GetInt64(8),
+                reader.IsDBNull(9) ? null : reader.GetFieldValue<DateTimeOffset>(9)));
         return result;
     }
     public async Task UpsertLibraryAsync(LibraryRoot root, CancellationToken ct) => await ExecuteAsync("INSERT INTO library_roots(id,data,name,path) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET data=excluded.data,name=excluded.name,path=excluded.path,updated_at=now()", ct, root.Id, Json(root), root.Name, root.Path);
@@ -608,7 +611,12 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         if (content is not null)
         {
             hash = content.Sha256;
-            await using var blob = new NpgsqlCommand("INSERT INTO content_blobs(id,size,sha256,data) VALUES($1,$2,$3,$4) ON CONFLICT(size,sha256) DO UPDATE SET data=excluded.data RETURNING id", connection, transaction);
+            await using var blob = new NpgsqlCommand("""
+                INSERT INTO content_blobs(id,size,sha256,data) VALUES($1,$2,$3,$4)
+                ON CONFLICT(size,sha256) DO UPDATE SET data=content_blobs.data || jsonb_strip_nulls(excluded.data)
+                    || jsonb_build_object('id',content_blobs.id,'verifiedAt',greatest((content_blobs.data->>'verifiedAt')::timestamptz,(excluded.data->>'verifiedAt')::timestamptz))
+                RETURNING id
+                """, connection, transaction);
             Add(blob, content.Id, content.Size, content.Sha256, Json(content));
             var canonicalContentId = (Guid)(await blob.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("Content identity could not be persisted."));
             artifact = artifact with { ContentBlobId = canonicalContentId };
@@ -751,7 +759,12 @@ public sealed partial class PostgresStore(NpgsqlDataSource dataSource) : ILudari
         var bundles = await ListJsonAsync<Bundle>("SELECT data FROM bundles WHERE data->'members' @> $1::jsonb ORDER BY updated_at DESC", ct, Json(new[] { new { artifactId = id } }));
         var findings = await ListJsonAsync<Finding>("SELECT data FROM findings WHERE data->>'artifactId'=$1 ORDER BY created_at DESC", ct, id.ToString());
         var duplicates = artifact.Sha256 is null ? [] : await ListJsonAsync<Artifact>("SELECT data FROM artifacts WHERE size=$1 AND sha256=$2 AND id<>$3 ORDER BY relative_path", ct, artifact.Size, artifact.Sha256, id);
-        return new(artifact, library, evidence, members, bundles, findings, duplicates);
+        // A shared blob's database id is canonical, including records written before a deduplicated
+        // upsert preserved that id in the JSON document. Never attach a hash for a different size.
+        var content = artifact.ContentBlobId is Guid blobId
+            ? await SingleJsonAsync<ContentBlob>("SELECT jsonb_set(data,'{id}',to_jsonb(id)) FROM content_blobs WHERE id=$1 AND size=$2 AND ($3::text IS NULL OR sha256=$3)", ct, blobId, artifact.Size, DbValue(artifact.Sha256))
+            : null;
+        return new(artifact, library, evidence, members, bundles, findings, duplicates, content);
     }
 
     public async Task<DashboardSummary> GetDashboardSummaryAsync(CancellationToken ct)

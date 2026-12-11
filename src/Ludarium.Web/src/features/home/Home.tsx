@@ -248,6 +248,7 @@ export function Home({
   const playPending = !recentLoaded && !noLibraries;
   const playFirst = !noLibraries && (recentlyPlayed.length > 0 || playPending);
   const StatusHeading = playFirst ? "h2" : "h1";
+  const platformsBySize = [...platforms].sort((a, b) => b.games - a.games);
   function recentCard({ game, state }: RecentlyPlayedGame, lead = false) {
     const browser = browserCapabilities.get(game.id);
     const remote = nativeCapabilities.get(game.id);
@@ -259,16 +260,21 @@ export function Home({
       : remote?.available
         ? remote.platform
         : browser?.platform ?? remote?.platform;
+    const completion = state.completionPercent == null ? null : Math.max(0, Math.min(100, state.completionPercent));
     return <article key={game.id} className={lead ? "home-play-lead" : undefined}>
       <ArtworkPreview gameId={game.id} title={game.title} platform={coverPlatform} className="home-recent-cover" backdrop={lead} />
-      <span>
+      <span className="home-recent-copy">
+        {lead && coverPlatform && <small className="home-play-platform">{platformName(coverPlatform)}</small>}
         {/* The title is the way to the details, so the card needs no second control
             pointing at the same place — and the name gets that room back instead of
             being truncated to "Ludarium Ma…". */}
         <a href={`${href("Library", "games")}&id=${game.id}`}
           aria-label={`Open details for ${game.title}`}><b data-l10n="off">{game.title}</b></a>
         <small><span>{state.lastPlayedAt ? lastPlayedLabel(state.lastPlayedAt) : "Played recently"}</span> · <span>{countOf(state.playCount, "session", "sessions")}</span></small>
-        {state.completionPercent !== null && <i><span style={{ width: `${Math.max(0, Math.min(100, state.completionPercent))}%` }} /></i>}
+        {completion !== null && <span className="home-completion">
+          <progress max={100} value={completion} aria-label="Game completion" />
+          <small aria-hidden="true">{formatNumber(completion / 100, { style: "percent" })}</small>
+        </span>}
       </span>
       <span className="home-recent-actions">
         {playable && <button className={lead ? "primary" : "primary compact"} disabled={launchingId === game.id} onClick={(event) => void playRecent(game, event.currentTarget)}>{launchingId === game.id ? "Starting…" : playLabel}</button>}
@@ -334,11 +340,14 @@ export function Home({
             <a href={href("Library", "platforms")}>All platforms</a>
           </div>
           <ul className="home-platform-row">
-            {[...platforms].sort((a, b) => b.games - a.games).map((entry) => <li key={entry.platform}>
+            {platformsBySize.map((entry) => <li key={entry.platform}>
               <a href={`${href("Library", "games")}&platform=${encodeURIComponent(entry.platform)}`}>
                 <PlatformVisual platform={entry.platform} compact />
-                <b>{platformName(entry.platform)}</b>
-                <small>{countOf(entry.games, "game", "games")}</small>
+                <span className="home-platform-caption">
+                  <b>{platformName(entry.platform)}</b>
+                  <small>{countOf(entry.games, "game", "games")}</small>
+                </span>
+                <span className="home-platform-volume" aria-hidden="true"><i style={{ width: `${100 * entry.games / Math.max(1, platformsBySize[0].games)}%` }} /></span>
               </a>
             </li>)}
           </ul>

@@ -25,7 +25,7 @@ RUN fetch() { \
 # Play!.js is compiled from one immutable upstream source revision with the same Emscripten version
 # used by upstream's JavaScript workflow. Runtime bytes never come from the mutable production CDN.
 FROM emscripten/emsdk:4.0.1@sha256:b768192dc2511004995863f9ef910c3e22f700e24d587f0a092d65b872d3b29f AS playjs
-ARG PLAYJS_SOURCE_COMMIT=d44bfa1814b729d4a3ed3c6c3a945432d5ee5bbe
+ARG PLAYJS_SOURCE_COMMIT=1f27232772e484bfb79364b751b84f41f4c87481
 # Play!'s CMakePresets.json uses preset schema 4 (CMake >= 3.23); the emsdk image ships CMake 3.22.
 ARG CMAKE_VERSION=3.31.6
 ARG CMAKE_SHA256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf

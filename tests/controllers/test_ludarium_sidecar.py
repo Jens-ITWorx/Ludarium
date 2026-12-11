@@ -433,7 +433,7 @@ class ControllerIdentityTests(unittest.TestCase):
                          {"pause-resume", "fullscreen", "save-state", "load-state"})
         self.assertEqual(runtime.save_mode, "native-and-savestate-persistent")
         self.assertEqual(runtime.launch_argv("/games/wii/a.iso"),
-                         ["/usr/bin/dolphin-emu", "--batch", "--exec", "/games/wii/a.iso"])
+                         ["/usr/local/bin/dolphin-emu", "--batch", "--exec", "/games/wii/a.iso"])
         self.assertEqual(Path(runtime.games), root)
 
     def test_eden_controller(self):

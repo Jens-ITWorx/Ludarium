@@ -5,6 +5,10 @@ import { nlPlural } from "./format";
  * first dictionary missed. Kept apart so the main dictionary's history stays readable.
  */
 export const nlExtra: Record<string, string> = {
+  "Just played": "Zojuist gespeeld",
+  "Checking play readiness…": "Speelbaarheid controleren…",
+  "Play readiness is incomplete": "Speelbaarheid is gedeeltelijk gecontroleerd",
+  "Game completion": "Spelvoortgang",
   "Cover artwork needs review": "Hoezen vragen een beoordeling", "Games need a playable source": "Games missen een speelbare bron",
   "Jump back in": "Verder spelen", "Select games": "Games selecteren", "Stop selecting": "Stoppen met selecteren",
   "Password": "Wachtwoord", "Show password": "Wachtwoord tonen", "Hide password": "Wachtwoord verbergen",
@@ -72,6 +76,21 @@ export const nlExtra: Record<string, string> = {
   "Review records are waiting": "Beoordelingsitems wachten", "One review record is waiting": "Eén beoordelingsitem wacht",
   "Integrity baseline is incomplete": "Integriteitsbasis is onvolledig",
   // Library
+  "No recorded hash": "Geen hash vastgelegd",
+  "Content hash verified": "Inhoudshash geverifieerd",
+  "File last seen": "Bestand voor het laatst gezien",
+  "Not recorded": "Niet vastgelegd",
+  "Bundle findings": "Bundelbevindingen",
+  "Bundle members": "Bestanden in de bundel",
+  "Required member": "Vereist bestand",
+  "Optional member": "Optioneel bestand",
+  "Archive entries": "Archiefinhoud",
+  "Opening file details…": "Bestandsdetails openen…",
+  "Directory": "Map",
+  "Unsafe archive path": "Onveilig archiefpad",
+  "Exact duplicate locations": "Locaties van exacte duplicaten",
+  "Exact duplicates require a recorded SHA-256 hash.": "Exacte duplicaten vereisen een vastgelegde SHA-256-hash.",
+  "No archive inventory was recorded.": "Er is geen archiefinhoud vastgelegd.",
   "Loading games…": "Games laden…", "No games match": "Geen games gevonden",
   "Loading platforms…": "Platformen laden…", "Platforms couldn’t be loaded": "Platformen konden niet worden geladen",
   "Platforms could not be loaded.": "Platformen konden niet worden geladen.", "No platforms yet": "Nog geen platformen",
@@ -251,6 +270,8 @@ export const nlExtraPatterns: Array<[RegExp, (...parts: string[]) => string]> = 
   [/^([\d.,]+) (?:related-file group|related-file groups) · ([\d.,]+) (?:archive entry|archive entries) · ([\d.,]+) (?:exact duplicate|exact duplicates)\.$/, (groups, entries, duplicates) =>
     `${groups} ${nlPlural(groups, "groep", "groepen")} bijbehorende bestanden · ${entries} ${nlPlural(entries, "archiefitem", "archiefitems")} · ${duplicates} ${nlPlural(duplicates, "exact duplicaat", "exacte duplicaten")}.`],
   [/^([\d.,]+) (?:related file|related files) · (.+)$/, (n, state) => `${n} ${nlPlural(n, "bijbehorend bestand", "bijbehorende bestanden")} · ${word(state)}`],
+  [/^([\d.,]+) (?:related-file group|related-file groups)$/, (n) => `${n} ${nlPlural(n, "groep", "groepen")} bijbehorende bestanden`],
+  [/^([\d.,]+) (?:exact duplicate|exact duplicates)$/, (n) => `${n} ${nlPlural(n, "exact duplicaat", "exacte duplicaten")}`],
   [/^Scan ([A-Z0-9].*)$/, (name) => `${name} scannen`],
   [/^([\d.,]+) (?:file|files) \((.+)\) still need a hash\.$/, (n, size) => `${n} ${nlPlural(n, "bestand", "bestanden")} (${size}) ${n === "1" ? "heeft" : "hebben"} nog een hash nodig.`],
 ];
